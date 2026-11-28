@@ -1,47 +1,17 @@
-#include <glad/glad.h>
-#include <GLFW/glfw3.h>
+#include "common.hpp"
+#include "shader_class.hpp"
+#include "camera_class.hpp"
 
-#include <iostream>
-#include <fstream>
-#include <sstream>
-#include <string>
-#include <vector>
-#include <chrono>
-#include <cmath>
-#include <algorithm>
+void key_press_callback(GLFWwindow* window, int key, int scancode, int action, int mods);
+void cursor_move_callback(GLFWwindow* window, double xpos, double ypos);
+void cursor_press_callback(GLFWwindow* window, int button, int action, int mods);
+void process_input(GLFWwindow* window, Camera& camera);
 
-void framebuffer_size_callback(GLFWwindow* window, int width, int height);
-void process_input(GLFWwindow* window);
-bool init_shaders(unsigned int vert_shader, unsigned int frag_shader, unsigned int shader_program, const char* vert_src, const char* frag_src);
-
-const bool kIsOffline = true; 
+const bool kIsOffline = false; 
 const std::string kOutputFilename = "render_output.ppm";
+const int kOfflineSamples = 50;
 
-const int kOfflineSamples = 32;
-const float kExposure = 1.3f;
-
-void tonemap(float* rgb) {
-    for (int c = 0; c < 3; c++) {
-        float m = rgb[c] * kExposure;
-        m = 1.0f - std::exp(-std::max(m, 0.0f));
-        rgb[c] = std::pow(std::clamp(m, 0.0f, 1.0f), 1.0f / 2.2f);
-    }
-}
-
-bool saveFrameToImage(const std::string& filename, int width, int height, const std::vector<unsigned char>& pixels) {
-    std::ofstream file(filename, std::ios::binary);
-    file << "P6\n" << width << " " << height << "\n255\n";
-    for (int y = height - 1; y >= 0; --y) {
-        file.write(reinterpret_cast<const char*>(&pixels[y * width * 3]), width * 3);
-    }
-    file.close();
-    if (!file) {
-        std::cout << "[Offline] FAILED to write: " << filename << std::endl;
-        return false;
-    }
-    std::cout << "[Offline] Completed: " << filename << std::endl;
-    return true;
-}
+Scene scene;
 
 int main() {
     if (!glfwInit()) return -1;
@@ -54,60 +24,47 @@ int main() {
     GLFWwindow* window = glfwCreateWindow(800, 450, "OpenGL Setup", nullptr, nullptr);
     if (!window) { glfwTerminate(); return -1; }
     glfwMakeContextCurrent(window);
+
     glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
+    glfwSetKeyCallback(window, key_press_callback);
+    glfwSetMouseButtonCallback(window, cursor_press_callback);
+    glfwSetCursorPosCallback(window, cursor_move_callback);
 
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
         std::cout << "Failed to init GLAD\n";
         return -1;
     }
 
+    Camera camera(glm::vec3(0.0, 0.0, 0.0), scene.theta, scene.phi, glm::vec3(0.0, 1.0, 0.0));
+    scene.window = window;
+    
+    // until GUI, set snapshot dim to window dim
+    glfwGetFramebufferSize(window, &scene.snapshot_width, &scene.snapshot_height);
+
+
     const char* vert_path = "src/shaders/vert.glsl";
     const char* frag_path = "src/shaders/frag.glsl";
 
-    std::string vertexCode;
-    std::string fragmentCode;
-    {
-        std::ifstream vShaderFile;
-        std::ifstream fShaderFile;
-        // ensure ifstream objects can throw exceptions:
-        vShaderFile.exceptions(std::ifstream::failbit | std::ifstream::badbit);
-        fShaderFile.exceptions(std::ifstream::failbit | std::ifstream::badbit);
-        try
-        {
-            // open files
-            vShaderFile.open(vert_path);
-            fShaderFile.open(frag_path);
-            std::stringstream vShaderStream, fShaderStream;
-            // read file's buffer contents into streams
-            vShaderStream << vShaderFile.rdbuf();
-            fShaderStream << fShaderFile.rdbuf();
-            // close file handlers
-            vShaderFile.close();
-            fShaderFile.close();
-            // convert stream into string
-            vertexCode = vShaderStream.str();
-            fragmentCode = fShaderStream.str();
-        }
-        catch (std::ifstream::failure& e)
-        {
-            std::cout << "ERROR::SHADER::FILE_NOT_SUCCESSFULLY_READ: " << e.what() << std::endl;
-            return -1;
-        }
-    }
+    Shader main_shaders(frag_path, vert_path);
 
-    unsigned int vertexShader   = glCreateShader(GL_VERTEX_SHADER);
-    unsigned int fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
-    unsigned int shaderProgram  = glCreateProgram();
+    const char* realtime_post_path = "src/shaders/realtime_post.glsl";
 
-    if (!init_shaders(vertexShader, fragmentShader, shaderProgram, vertexCode.c_str(), fragmentCode.c_str())) {
-        glfwTerminate();
-        return -1;
-    }
+    Shader rp_shaders(realtime_post_path, vert_path);
+
+    const char* final_post_path = "src/shaders/final_post.glsl";
+
+    Shader fp_shaders(final_post_path, vert_path);
 
     // == INIT DATA ==
 
-    int resLoc = glGetUniformLocation(shaderProgram, "iResolution");
-    int frameLoc = glGetUniformLocation(shaderProgram, "frame");
+    int resLoc = glGetUniformLocation(main_shaders.getProgram(), "iResolution");
+    int frameLoc = glGetUniformLocation(main_shaders.getProgram(), "frame");
+    int postLoc = glGetUniformLocation(main_shaders.getProgram(), "postprocess");
+
+    int camPosLoc = glGetUniformLocation(main_shaders.getProgram(), "CAMERA_POS");
+    int camDirLoc = glGetUniformLocation(main_shaders.getProgram(), "CAMERA_DIR");
+    int camUpLoc = glGetUniformLocation(main_shaders.getProgram(), "CAMERA_UP");
+    int camRightLoc = glGetUniformLocation(main_shaders.getProgram(), "CAMERA_RIGHT");
 
     float vertices[] = {
          1.0f,  1.0f, 0.0f,
@@ -140,188 +97,260 @@ int main() {
     
     glBindVertexArray(0);
 
+    // generate textures and FBOS
+    unsigned int accumFBO;
+    unsigned int accumTex;
+    unsigned int finalFBO;
+    unsigned int finalTex;
+    
+    {
+        glGenFramebuffers(1, &accumFBO);
+        glBindFramebuffer(GL_FRAMEBUFFER, accumFBO);
+
+        glGenTextures(1, &accumTex);
+        glBindTexture(GL_TEXTURE_2D, accumTex);
+
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, scene.snapshot_width, scene.snapshot_height, 0, GL_RGBA, GL_FLOAT, 0);
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+
+        glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, accumTex, 0);
+
+        glGenFramebuffers(1, &finalFBO);
+        glBindFramebuffer(GL_FRAMEBUFFER, finalFBO);
+        
+        glGenTextures(1, &finalTex);
+        glBindTexture(GL_TEXTURE_2D, finalTex);
+
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16, scene.snapshot_width, scene.snapshot_height, 0, GL_RGBA, GL_UNSIGNED_SHORT, 0);
+
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+
+        glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, finalTex, 0);
+    }
+
     int frame = 0;
     using Clock = std::chrono::steady_clock;
     auto fps_start = Clock::now();
     int fps_frame_cnt = 0;
 
-
-    // == RENDER LOOP ==
-    if (kIsOffline) {
-        std::cout << "[Mode]Offline\n";
-
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-
-        glUseProgram(shaderProgram);
-
-        int fbW, fbH;
-        glfwGetFramebufferSize(window, &fbW, &fbH);
-        glViewport(0, 0, fbW, fbH);
-        glUniform2f(resLoc, (float)fbW, (float)fbH);
-        glUniform1i(frameLoc, frame);
-
-        //example of how to set the camera position
-        float cameraPos[3] = { 0.0f, 0.0f, 0.0f };
-
-        //input parameter
-        glUniform3fv(glGetUniformLocation(shaderProgram, "CAMERA_POS"), 1, cameraPos);
-
-        glUniform1f(glGetUniformLocation(shaderProgram, "EXPOSURE"), kExposure);
-        glUniform1i(glGetUniformLocation(shaderProgram, "rawOutput"), 1);
-
-        glBindVertexArray(VAO);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-
-        unsigned int colorTex, fbo;
-        glGenTextures(1, &colorTex);
-        glBindTexture(GL_TEXTURE_2D, colorTex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB32F, fbW, fbH, 0, GL_RGB, GL_FLOAT, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glGenFramebuffers(1, &fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTex, 0);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            std::cout << "ERROR::OFFLINE::INCOMPLETE_FRAMEBUFFER\n";
-            glfwTerminate();
-            return -1;
-        }
-
-        std::vector<float> accum(fbW * fbH * 3, 0.0f);
-        std::vector<float> hdr(fbW * fbH * 3);
-        std::vector<unsigned char> pixels(fbW * fbH * 3);
-        for (int i = 0; i < kOfflineSamples; i++) {
-            glClear(GL_COLOR_BUFFER_BIT);
-            glUniform1i(frameLoc, i);
-            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
-            glReadPixels(0, 0, fbW, fbH, GL_RGB, GL_FLOAT, hdr.data());
-            for (size_t j = 0; j < accum.size(); j++) {
-                accum[j] += hdr[j];
-            }
-            std::cout << "[Mode]Offline " << i << "/" << kOfflineSamples << "\n";
-        }
-
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glDeleteFramebuffers(1, &fbo);
-        glDeleteTextures(1, &colorTex);
-
-        for (int p = 0; p < fbW * fbH; p++) {
-            float rgb[3] = {
-                accum[p * 3 + 0] / kOfflineSamples,
-                accum[p * 3 + 1] / kOfflineSamples,
-                accum[p * 3 + 2] / kOfflineSamples
-            };
-            tonemap(rgb);
-            for (int c = 0; c < 3; c++) {
-                pixels[p * 3 + c] = (unsigned char)std::lround(rgb[c] * 255.0f);
-            }
-        }
-
-        bool saved = saveFrameToImage(kOutputFilename, fbW, fbH, pixels);
-
-        glfwTerminate();
-        return saved ? 0 : -1;
-    }
-
-    std::cout << "[Mode]Realtime\n";
     while (!glfwWindowShouldClose(window)) {
-        glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        if (!scene.accumulate_requested) { // realtime / preview path
+            scene.realtime = true;
 
-        glUseProgram(shaderProgram);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-        int fbW, fbH;
-        glfwGetFramebufferSize(window, &fbW, &fbH);
-        glViewport(0, 0, fbW, fbH);
-        glUniform2f(resLoc, (float)fbW, (float)fbH);
-        glUniform1i(frameLoc, frame);
+            glClearColor(0.2f, 0.3f, 0.3f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
 
-        float cameraPos[3] = { 0.0f, 0.0f, 0.0f };
+            main_shaders.useProgram();
 
-        glUniform3fv(glGetUniformLocation(shaderProgram, "CAMERA_POS"), 1, cameraPos);
+            int fbW, fbH;
+            glfwGetFramebufferSize(window, &fbW, &fbH);
+            glViewport(0, 0, fbW, fbH);
 
-        glUniform1f(glGetUniformLocation(shaderProgram, "EXPOSURE"), kExposure);
-        glUniform1i(glGetUniformLocation(shaderProgram, "rawOutput"), 0);
+            {
+                glUniform2f(resLoc, (float)fbW, (float)fbH);
+                glUniform1i(frameLoc, frame);
+                glUniform1i(postLoc, 1);
+                glUniform3f(camPosLoc, camera.pos[0], camera.pos[1], camera.pos[2]);
+                glUniform3f(camDirLoc, camera.forward[0], camera.forward[1], camera.forward[2]);
+                glUniform3f(camUpLoc, camera.up[0], camera.up[1], camera.up[2]);
+                glUniform3f(camRightLoc, camera.right[0], camera.right[1], camera.right[2]);
+            }
+            
 
-        glBindVertexArray(VAO);
-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+            glBindVertexArray(VAO);
+            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 
-        glfwSwapBuffers(window);
-        glfwPollEvents();
-        process_input(window);
+            glfwSwapBuffers(window);
+            glfwPollEvents();
+            process_input(window, camera);
+            camera.cam_update(scene.theta, scene.phi);
 
-        frame++;
-        // FPS tracking
-        fps_frame_cnt++;
+            frame++;
+            // FPS tracking
+            fps_frame_cnt++;
 
-        auto currentTime = Clock::now();
-        float elapsed = std::chrono::duration<float>(currentTime - fps_start).count();
+            auto currentTime = Clock::now();
+            float elapsed = std::chrono::duration<float>(currentTime - fps_start).count();
 
-        if (elapsed >= 1.0f) {
-            float fps = fps_frame_cnt / elapsed;
+            if (elapsed >= 1.0f) {
+                float fps = fps_frame_cnt / elapsed;
+                std::cout << "[FPS] " << fps << std::endl;
+                fps_frame_cnt = 0;
+                fps_start = currentTime;
+            }
 
-            std::cout << "[FPS] " << fps << std::endl;
+        } else { // accumulate / snapshot path
+            scene.realtime = false;
+            scene.accumulate_requested = false;
+            scene.accumulating = true;
 
-            fps_frame_cnt = 0;
-            fps_start = currentTime;
+            glBindFramebuffer(GL_FRAMEBUFFER, accumFBO);
+            glViewport(0, 0, scene.snapshot_width, scene.snapshot_height);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            glBindVertexArray(VAO);
+            
+            for (int i = 0; i < kOfflineSamples; i++) {
+                if (glfwWindowShouldClose(window)) {
+                    goto end;
+                }
+                // draw to accumulate texture
+                glBindFramebuffer(GL_FRAMEBUFFER, accumFBO);
+                glViewport(0, 0, scene.snapshot_width, scene.snapshot_height);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+
+                main_shaders.useProgram();
+                {
+                    glUniform2f(resLoc, (float)scene.snapshot_width, (float)scene.snapshot_height);
+                    glUniform1i(frameLoc, frame++);
+                    glUniform1i(postLoc, 0);
+                        
+                    glUniform3f(camPosLoc, camera.pos[0], camera.pos[1], camera.pos[2]);
+                    glUniform3f(camDirLoc, camera.forward[0], camera.forward[1], camera.forward[2]);
+                    glUniform3f(camUpLoc, camera.up[0], camera.up[1], camera.up[2]);
+                    glUniform3f(camRightLoc, camera.right[0], camera.right[1], camera.right[2]);
+                }
+
+
+                glBlendColor(0, 0, 0, 1.0f / (i + 1));
+                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+                glDisable(GL_BLEND);
+                
+                // draw to screen with tonemap and stuff
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+                int fbW, fbH;
+                glfwGetFramebufferSize(window, &fbW, &fbH);
+                glViewport(0, 0, fbW, fbH);
+
+                rp_shaders.useProgram();
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, accumTex);
+                glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+                
+                glfwSwapBuffers(window);
+                glfwPollEvents();
+                process_input(window, camera);
+                glFinish();
+            }
+
+            // final post-process pass for png
+            glBindFramebuffer(GL_FRAMEBUFFER, finalFBO);
+            glViewport(0, 0, scene.snapshot_width, scene.snapshot_height);
+            fp_shaders.useProgram();
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, accumTex);
+            glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+            
+            // save to file
+            std::vector<unsigned short> pixels(scene.snapshot_width * scene.snapshot_height * 4);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, scene.snapshot_width, scene.snapshot_height, GL_RGBA, GL_UNSIGNED_SHORT, pixels.data());
+            save_image(("renders/render_" + std::to_string(scene.curr_render++) + ".png").c_str(), scene.snapshot_width, scene.snapshot_height, pixels);
+            scene.accumulating = false;
         }
+
     }
+    end:
     glfwTerminate();
     return 0;
 }
 
-// LearnOpenGL vertex / frag shader boilerplate
-bool init_shaders(unsigned int vert_shader, unsigned int frag_shader, unsigned int shader_program, const char* vert_src, const char* frag_src) {
-    int success;
-    char infoLog[512];
-    glShaderSource(vert_shader, 1, &vert_src, NULL);
-    glCompileShader(vert_shader);
-    glGetShaderiv(vert_shader, GL_COMPILE_STATUS, &success);
-    if (!success)
-    {
-        glGetShaderInfoLog(vert_shader, 512, NULL, infoLog);
-        std::cout << "ERROR::SHADER::VERTEX::COMPILATION_FAILED\n" << infoLog << std::endl;
-        glDeleteShader(vert_shader);
-        return false;
-    }
-    // fragment shader
-    glShaderSource(frag_shader, 1, &frag_src, NULL);
-    glCompileShader(frag_shader);
-    // check for shader compile errors
-    glGetShaderiv(frag_shader, GL_COMPILE_STATUS, &success);
-    if (!success)
-    {
-        glGetShaderInfoLog(frag_shader, 512, NULL, infoLog);
-        std::cout << "ERROR::SHADER::FRAGMENT::COMPILATION_FAILED\n" << infoLog << std::endl;
-        glDeleteShader(vert_shader);
-        glDeleteShader(frag_shader);
-        return false;
-    }
-
-
-    // link shaders
-    glAttachShader(shader_program, vert_shader);
-    glAttachShader(shader_program, frag_shader);
-    glLinkProgram(shader_program);
-    // check for linking errors
-    glGetProgramiv(shader_program, GL_LINK_STATUS, &success);
-    glDeleteShader(vert_shader);
-    glDeleteShader(frag_shader);
-    if (!success) {
-        glGetProgramInfoLog(shader_program, 512, NULL, infoLog);
-        std::cout << "ERROR::SHADER::PROGRAM::LINKING_FAILED\n" << infoLog << std::endl;
-        return false;
-    }
-    return true;
-}
-
-
-void framebuffer_size_callback(GLFWwindow* window, int width, int height) {
-    glViewport(0, 0, width, height);
-}
-
-void process_input(GLFWwindow* window) {
+void process_input(GLFWwindow* window, Camera& camera) {
     if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         glfwSetWindowShouldClose(window, true);
     }
+
+    // camera movement
+    if (!scene.accumulate_requested && !scene.accumulating) {
+        if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) {
+            camera.move_forward();
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) {
+            camera.move_backward();
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) {
+            camera.move_right();
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) {
+            camera.move_left();
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) {
+            camera.move_up();
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) {
+            camera.move_down();
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS) {
+            camera.rotate_left();
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS) {
+            camera.rotate_right();
+        }
+    }
+}
+
+void key_press_callback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+    if (key == GLFW_KEY_C && action == GLFW_PRESS) {
+        if(scene.realtime && !scene.accumulating) {
+            scene.accumulate_requested = true;
+        }
+    }
+}
+
+void cursor_press_callback(GLFWwindow* window, int button, int action, int mods) {
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        if (action == GLFW_PRESS) {
+            scene.lmb_held = true;
+            scene.first_mouse = true;
+        } else if (action == GLFW_RELEASE) {
+            scene.lmb_held = false;
+            scene.first_mouse = true;
+        }
+    }
+}
+
+void cursor_move_callback(GLFWwindow* window, double xpos, double ypos) {
+    float x_pos = static_cast<float>(xpos);
+    float y_pos = static_cast<float>(ypos);
+
+    if (!scene.lmb_held || scene.accumulate_requested || scene.accumulating || scene.first_mouse) {
+        scene.last_mouse_x = x_pos;
+        scene.last_mouse_y = y_pos;
+        scene.first_mouse = false;
+        return;
+    }
+
+    float dx = x_pos - scene.last_mouse_x;
+    float dy = y_pos - scene.last_mouse_y;
+    dx *= scene.mouse_sens;
+    dy *= scene.mouse_sens;
+
+    if (std::abs(dx) < 0.001 && std::abs(dy) < 0.001) {
+        dx = 0;
+        dy = 0;
+    }
+
+    scene.phi -= dy;
+    scene.theta += dx;
+    
+    const float limit = glm::half_pi<float>() - 0.0001f;
+    scene.phi = glm::clamp(scene.phi, -limit, limit);
+
+    scene.last_mouse_x = x_pos;
+    scene.last_mouse_y = y_pos;
 }
