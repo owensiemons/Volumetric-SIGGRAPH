@@ -7,8 +7,6 @@ void cursor_move_callback(GLFWwindow* window, double xpos, double ypos);
 void cursor_press_callback(GLFWwindow* window, int button, int action, int mods);
 void process_input(GLFWwindow* window, Camera& camera);
 
-const bool kIsOffline = false; 
-const std::string kOutputFilename = "render_output.ppm";
 const int kOfflineSamples = 50;
 
 Scene scene;
@@ -20,7 +18,6 @@ int main() {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 
-    if (kIsOffline) glfwWindowHint(GLFW_VISIBLE, GL_FALSE);
     GLFWwindow* window = glfwCreateWindow(800, 450, "OpenGL Setup", nullptr, nullptr);
     if (!window) { glfwTerminate(); return -1; }
     glfwMakeContextCurrent(window);
@@ -119,7 +116,7 @@ int main() {
 
         glGenFramebuffers(1, &finalFBO);
         glBindFramebuffer(GL_FRAMEBUFFER, finalFBO);
-        
+
         glGenTextures(1, &finalTex);
         glBindTexture(GL_TEXTURE_2D, finalTex);
 
@@ -130,7 +127,7 @@ int main() {
 
         glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, finalTex, 0);
     }
-
+    
     int frame = 0;
     using Clock = std::chrono::steady_clock;
     auto fps_start = Clock::now();

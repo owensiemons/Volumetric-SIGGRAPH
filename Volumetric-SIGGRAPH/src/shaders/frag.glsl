@@ -16,12 +16,15 @@ uniform vec3 CAMERA_RIGHT;
 //Camera Parameters
 const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30°), half of the fov
 
+//Post Process
+const float EXPOSURE              = 2.3;
+
 //Solar Parameters
 const vec3  SUN_TIME             = vec3(7.0, 43.0, 0.0); // hour, minute, second
 vec3        SUN_DIR;                                  
 const vec3  SUN_COLOR            = vec3(1.0, 1.0, 1.0);
 const vec3  SUN_INTENSITY        = vec3(12.0);   // irradiance
-const float SUN_ANGULAR_RADIUS   = 0.01465;      // angular radius of the disk
+const float SUN_ANGULAR_RADIUS   = 0.00465;      // angular radius of the disk
 const float SUN_SOLID_ANGLE      = PI * SUN_ANGULAR_RADIUS * SUN_ANGULAR_RADIUS;
 const vec3  SUN_RADIANCE         = SUN_INTENSITY / SUN_SOLID_ANGLE; // radiance seen by camera
 
@@ -92,8 +95,7 @@ float smin(float a, float b, float k) {
 //define cloud 
 float map(vec3 p) {
     float s1 = sdf_sphere(p, CLOUD_CENTER, CLOUD_RADIUS / 1.3);
-    float s2 = sdf_sphere(p, CLOUD_CENTER + vec3(0.2, 0.0, 0.0), CLOUD_RADIUS / 4.0);
-    return s1;//smin(s1, s2, 0.05);
+    return s1;
 }
 
 vec3 tonemap(vec3 color) {
@@ -128,7 +130,7 @@ bool intersectSphere(vec3 ro, vec3 rd, vec3 center, float R, out float t0, out f
 bool intersectScene(vec3 ro, vec3 rd,
                     out float tAtmo0,  out float tAtmo1,
                     out float tGround0, out float tGround1,
-                    out bool  hitGround, inout uint rng)
+                    out bool  hitGround)
 {
 
     bool hitAtmo = intersectSphere(ro, rd, PLANET_CENTER,
@@ -397,8 +399,50 @@ vec3 multiScatterApprox(vec3 p, float h) {
     return SUN_INTENSITY * SUN_COLOR * L / (4.0 * PI);
 }
 
-void traceAtmosphereAndCloud(vec3 ro, vec3 rd,
-                     float tMin, float tMax, 
+void Atmosphere(vec3 ro, vec3 rd, 
+                  float tMin, float tCloud0, 
+                  vec3 cloudAtt,
+                     inout uint rng,
+                  inout vec3 inscatterR, 
+                  inout vec3 inscatterM, 
+                  inout vec3 inscatterMS,
+                  inout float odR, 
+                  inout float odM)
+{
+    float len = max(tCloud0 - tMin, 1e-4);
+
+    for (int i = 0; i < ATM_SAMPLES; i++) {
+        float jitter = rand(rng);
+        float u0 = (float(i)     + jitter) / float(ATM_SAMPLES);
+        float u1 = min((float(i + 1) + jitter) / float(ATM_SAMPLES), 1.0);
+        float s0 = tMin + len * u0 * u0 * u0; 
+        float s1 = tMin + len * u1 * u1 * u1;
+        float ds = s1 - s0;
+        float sm = 0.5 * (s0 + s1);
+
+        vec3  p  = ro + rd * sm;
+        float h  = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0);
+
+        float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
+        float dzM = exp(-h / MIE_SCALE_HEIGHT)      * ds;
+
+        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
+
+        odR += dzR;
+        odM += dzM;
+
+        vec3 sunAtt = sunTransmittance(p, SUN_DIR, rand(rng));
+
+        inscatterR += dzR * sunAtt * atmosAtt * cloudAtt;
+        inscatterM += dzM * sunAtt * atmosAtt * cloudAtt;
+        
+        vec3 L_inc = multiScatterApprox(p, h);
+        inscatterMS += (dzR * BETA_RAYLEIGH + dzM * BETA_MIE) * L_inc * atmosAtt * cloudAtt;
+    }
+}
+
+void traceAtmosphere(vec3 ro, vec3 rd,
+                     float tMin, float tMax,
                      float tCloud0, float tCloud1,
                      bool hasCloud,
                      inout uint rng,
@@ -414,159 +458,42 @@ void traceAtmosphereAndCloud(vec3 ro, vec3 rd,
     odR = 0.0;
     odM = 0.0;
 
-    // first integrate from start to cloud
+    Atmosphere(ro, rd, tMin, hasCloud ? tCloud0 : tMax, vec3(1.0),
+                 rng, inscatterR, inscatterM, inscatterMS, odR, odM);
 
-    float len = max(tCloud0 - tMin, 1e-4);
+    if (!hasCloud) return;
 
-    for (int i = 0; i < ATM_SAMPLES; i++) {
-        float jitter = rand(rng);
-        float u0 = (float(i)     + jitter) / float(ATM_SAMPLES);
-        float u1 = min((float(i + 1) + jitter) / float(ATM_SAMPLES), 1.0);
-        float s0 = tMin + len * u0 * u0 * u0; // we are placing more samples near the camera with the assumption that atmos is denser there,
-        float s1 = tMin + len * u1 * u1 * u1; // if cam moves higher this needs to change
-        float ds = s1 - s0;
-        float sm = 0.5 * (s0 + s1);
-
-        vec3  p  = ro + rd * sm;
-        float h  = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0);
-
-        float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
-        float dzM = exp(-h / MIE_SCALE_HEIGHT)      * ds;
-
-        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
-
-        odR += dzR;
-        odM += dzM;
-
-        float jitS = rand(rng);
-        vec3 sunAtt = sunTransmittance(p, SUN_DIR, jitS);
-
-        inscatterR += dzR * sunAtt * atmosAtt;
-        inscatterM += dzM * sunAtt * atmosAtt;
-        
-        vec3 L_inc = multiScatterApprox(p, h);
-        inscatterMS += (dzR * BETA_RAYLEIGH + dzM * BETA_MIE) * L_inc * atmosAtt;
-    }
-
-    // then integrate from cloud start to cloud end (more samples here)
     float odC = 0.0;
+    float cloud_len = max(tCloud1 - tCloud0, 1e-4);
+    float step_size = cloud_len / float(ATM_CLOUD_SAMPLES);
+    vec3 curr = ro + (tCloud0 + rand(rng) * step_size) * rd;
 
-    if (hasCloud) {
-        float cloud_len = max(tCloud1 - tCloud0, 1e-4);
-        float step_size = cloud_len / float(ATM_CLOUD_SAMPLES);
-        vec3 curr = ro + (tCloud0 + rand(rng) * step_size) * rd;
+    for (int i = 0; i < ATM_CLOUD_SAMPLES; i++) {
+        float h  = max(length(curr - PLANET_CENTER) - PLANET_RADIUS, 0.0);
 
-        for (int i = 0; i < ATM_CLOUD_SAMPLES; i++) {
-            float h  = max(length(curr - PLANET_CENTER) - PLANET_RADIUS, 0.0);
-
-            float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * step_size;
-            float dzM = exp(-h / MIE_SCALE_HEIGHT)      * step_size;
-            float dzC = mu_t(curr)                      * step_size;
-
-            vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
-            vec3 cloudAtt = vec3(exp(-(odC + 0.5 * dzC)));
-
-            odR += dzR;
-            odM += dzM;
-            odC += dzC;
-
-            float jitS = rand(rng);
-            vec3 sunAtt = sunTransmittance(curr, SUN_DIR, jitS);
-
-            inscatterR += dzR * sunAtt * atmosAtt * cloudAtt;
-            inscatterM += dzM * sunAtt * atmosAtt * cloudAtt;
-        
-            vec3 L_inc = multiScatterApprox(curr, h);
-            inscatterMS += (dzR * BETA_RAYLEIGH + dzM * BETA_MIE) * L_inc * atmosAtt * cloudAtt;
-
-            curr = curr + step_size * rd;
-        }
-    }
-
-
-    // finally integrate from cloud end to atmosphere end
-
-    len = max(tMax - tCloud1, 1e-4);
-    vec3 cloudAtt = vec3(exp(-odC));
-
-    for (int i = 0; i < ATM_SAMPLES; i++) {
-        float jitter = rand(rng);
-        float u0 = (float(i)     + jitter) / float(ATM_SAMPLES);
-        float u1 = min((float(i + 1) + jitter) / float(ATM_SAMPLES), 1.0);
-        float s0 = tCloud1 + len * u0 * u0 * u0; // we are placing more samples near the camera with the assumption that atmos is denser there,
-        float s1 = tCloud1 + len * u1 * u1 * u1; // if cam moves higher this needs to change
-        float ds = s1 - s0;
-        float sm = 0.5 * (s0 + s1);
-
-        vec3  p  = ro + rd * sm;
-        float h  = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0);
-
-        float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
-        float dzM = exp(-h / MIE_SCALE_HEIGHT)      * ds;
+        float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * step_size;
+        float dzM = exp(-h / MIE_SCALE_HEIGHT)      * step_size;
+        float dzC = mu_t(curr)                      * step_size;
 
         vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
+        vec3 cloudAtt = vec3(exp(-(odC + 0.5 * dzC)));
 
         odR += dzR;
         odM += dzM;
+        odC += dzC;
 
-        float jitS = rand(rng);
-        vec3 sunAtt = sunTransmittance(p, SUN_DIR, jitS);
+        vec3 sunAtt = sunTransmittance(curr, SUN_DIR, rand(rng));
 
         inscatterR += dzR * sunAtt * atmosAtt * cloudAtt;
         inscatterM += dzM * sunAtt * atmosAtt * cloudAtt;
-        
-        vec3 L_inc = multiScatterApprox(p, h);
+
+        vec3 L_inc = multiScatterApprox(curr, h);
         inscatterMS += (dzR * BETA_RAYLEIGH + dzM * BETA_MIE) * L_inc * atmosAtt * cloudAtt;
-    }
-}
-
-void traceAtmosphere(vec3 ro, vec3 rd,
-                     float tMin, float tMax,
-                     inout uint rng,
-                     out vec3 inscatterR,
-                     out vec3 inscatterM,
-                     out vec3 inscatterMS,
-                     out float odR,
-                     out float odM)
-{
-    inscatterR  = vec3(0.0);
-    inscatterM  = vec3(0.0);
-    inscatterMS = vec3(0.0);
-    odR = 0.0;
-    odM = 0.0;
-
-
-    float len = max(tMax - tMin, 1e-4);
-
-    for (int i = 0; i < ATM_SAMPLES; i++) {
-        float jitter = rand(rng);
-        float u0 = (float(i)     + jitter) / float(ATM_SAMPLES);
-        float u1 = min((float(i + 1) + jitter) / float(ATM_SAMPLES), 1.0);
-        float s0 = tMin + len * u0 * u0 * u0; // we are placing more samples near the camera with the assumption that atmos is denser there,
-        float s1 = tMin + len * u1 * u1 * u1; // if cam moves higher this needs to change
-        float ds = s1 - s0;
-        float sm = 0.5 * (s0 + s1);
-
-        vec3  p  = ro + rd * sm;
-        float h  = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0);
-
-        float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
-        float dzM = exp(-h / MIE_SCALE_HEIGHT)      * ds;
-
-        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
-
-        odR += dzR;
-        odM += dzM;
-
-        float jitS = rand(rng);
-        vec3 sunAtt = sunTransmittance(p, SUN_DIR, jitS);
-
-        inscatterR += dzR * sunAtt * atmosAtt;
-        inscatterM += dzM * sunAtt * atmosAtt;
         
-        vec3 L_inc = multiScatterApprox(p, h);
-        inscatterMS += (dzR * BETA_RAYLEIGH + dzM * BETA_MIE) * L_inc * atmosAtt;
+        curr = curr + step_size * rd;
     }
+    Atmosphere(ro, rd, tCloud1, tMax, vec3(exp(-odC)),
+                 rng, inscatterR, inscatterM, inscatterMS, odR, odM);
 }
 
 void atmosRadTrans(vec3 ro, vec3 rd,
@@ -581,13 +508,8 @@ void atmosRadTrans(vec3 ro, vec3 rd,
     vec3  aR, aM, aMS;
     float aOdR, aOdM;
 
-    if (hasCloud) {
-        traceAtmosphereAndCloud(ro, rd, tMin, tMax, tCloud0, tCloud1, hasCloud, rng,
+    traceAtmosphere(ro, rd, tMin, tMax, tCloud0, tCloud1, hasCloud, rng,
                     aR, aM, aMS, aOdR, aOdM);
-    } else {
-        traceAtmosphere(ro, rd, tMin, tMax, rng,
-                    aR, aM, aMS, aOdR, aOdM);
-    }
 
     T_atm = AtmosTransmittance(aOdR, aOdM);
 
@@ -660,7 +582,7 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
             bool  hitAtmo = intersectScene(x, rd,
                                    tAtmo0, tAtmo1,
                                    tGround0, tGround1,
-                                   hitGroundFlag, rng);
+                                   hitGroundFlag);
 
             float tMax = (hitGroundFlag && tGround0 > 1e-2) ? tGround0 : tAtmo1;
 
@@ -672,7 +594,7 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
             if (hitGroundFlag && tGround0 > 1e-2) {
                 vec3 gP = x + rd * tGround0;
                 vec3 n  = normalize(gP - PLANET_CENTER);
-                bg += shadeGround(gP, n, SUN_DIR, rand(rng));
+                bg += shadeGround(gP, n, SUN_DIR, rng);
             }
 
             col += throughput * (atmRad + T_atm * bg);
@@ -771,7 +693,7 @@ void main() {
     bool  hitAtmo = intersectScene(ro, rd,
                                    tAtmo0, tAtmo1,
                                    tGround0, tGround1,
-                                   hitGroundFlag, rng);
+                                   hitGroundFlag);
     if (!hitAtmo) {
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
@@ -812,7 +734,7 @@ void main() {
     if (hitGroundFlag && tGround0 > 1e-2) {
         vec3 gP = ro + rd * tGround0;
         vec3 n  = normalize(gP - PLANET_CENTER);
-        bg += shadeGround(gP, n, SUN_DIR, rand(rng));
+        bg += shadeGround(gP, n, SUN_DIR, rng);
     } else {
         bg += shadeSunDisk(dot(rd, SUN_DIR));
     }

@@ -366,19 +366,19 @@ FodyWeavers.xsd
 
 vcpkg_installed/
 
-Volumetric-SIGGRAPH.vcxproj
+*Volumetric-SIGGRAPH.slnx
+*Volumetric-SIGGRAPH.vcxproj
+*Volumetric-SIGGRAPH.vcxproj.filters
+
+*CMakeLists.txt
+*CMakePresets.json
 
 build/
+renders/
 
 .vscode/
-
-CMakeLists.txt
-
-render_output.ppm
-
-*.DS_Store
-
 .commandcode/
 
+*render_output.ppm
 
-shader-explainer/index.html
+*.DS_Store

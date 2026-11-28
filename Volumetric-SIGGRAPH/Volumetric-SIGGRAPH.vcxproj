@@ -141,8 +141,21 @@
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>glfw3.lib;glad.lib;libpng16.lib;zlib.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="src/main.cpp" />
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\shader_class.cpp" />
+    <ClCompile Include="src\camera_class.cpp" />
+    <ClCompile Include="src\common.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\shader_class.hpp" />
+    <ClInclude Include="src\camera_class.hpp" />
+    <ClInclude Include="src\common.hpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="vcpkg.json" />
