@@ -12,18 +12,19 @@ uniform vec3 CAMERA_UP;
 uniform vec3 CAMERA_RIGHT;
 
 //Camera Parameters
-const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30°), half of the fov
+const float TAN_HALF_FOV         = 1.07735026918962576; // tan(30°), half of the fov
 
 //Post Process
 const float EXPOSURE              = 2.3;
 
 //Solar Parameters
-const vec3  SUN_DIR              = normalize(vec3(0.290204, 0.09 , -0.955741)); // 
+const vec3  SUN_DIR              = normalize(vec3(0.290204, -0.02 , -0.955741)); // 
 const vec3  SUN_COLOR            = vec3(1.0, 1.0, 1.0);
 const vec3  SUN_INTENSITY        = vec3(12.0);   // irradiance
 const float SUN_ANGULAR_RADIUS   = 0.01465;      // angular radius of the disk
 const float SUN_SOLID_ANGLE      = PI * SUN_ANGULAR_RADIUS * SUN_ANGULAR_RADIUS;
 const vec3  SUN_RADIANCE         = SUN_INTENSITY / SUN_SOLID_ANGLE; // radiance seen by camera
+const float SUN_DARKENING_MULT   = 1.0; // cosmetic enchancement, can scale up
 
 //World Parameters
 const float PLANET_RADIUS        = 6375.0;
@@ -31,12 +32,18 @@ const float ATMOSPHERE_RADIUS    = 6560.0;
 const vec3  PLANET_CENTER        = vec3(0.0, -(PLANET_RADIUS + 0.1), 0.0);
 
 //Cloud Parameters
-const float HG_G = 0.85;
 const float SIGMA_S = 0.75;
 const float SIGMA_A = 0.25;
 const vec3  CLOUD_CENTER = vec3(0.0, 3.0, -10.0); 
 const float CLOUD_RADIUS = 2.5;
 const float MU_BAR = SIGMA_A + SIGMA_S;
+const float DROPLET_SIZE = 50; // microns
+
+// Draine param calculations
+const float g_HG  = exp(-0.0990567 / (DROPLET_SIZE - 1.67154));
+const float g_D   = exp(-2.20679   / (DROPLET_SIZE + 3.91029) - 0.428934);
+const float alpha = exp( 3.62489   - 8.29288 / (DROPLET_SIZE + 5.52825));
+const float w_D   = exp(-0.599085  / (DROPLET_SIZE - 0.641583) - 0.665888);
 
 
 //Atmosphere Parameters (km-1)
@@ -170,6 +177,18 @@ float HG_phase(float g, float cos_t) {
     return (1.0 - g * g) / (4.0 * PI * denom * sqrt(denom));
 }
 
+float draine_phase(float g, float alpha, float cos_t) {
+    float g2 = g * g;
+    float frac_one = (1.0 - g2) / pow((1.0 + g2 - 2.0 * g * cos_t), 1.5);
+    float frac_two = (1.0 + alpha * cos_t * cos_t) / (1.0 + alpha * (1.0 + 2.0 * g2) / 3.0);
+
+    return 1.0 / (4.0 * PI) * frac_one * frac_two;
+}
+
+float HG_draine_phase(float cos_t) {
+    return (1.0 - w_D) * HG_phase(g_HG, cos_t) + w_D * draine_phase(g_D, alpha, cos_t);
+}
+
 float phaseRayleigh(float c) {
     return (3.0 / (16.0 * PI)) * (1.0 + c * c);
 }
@@ -181,7 +200,7 @@ float phaseMie(float g, float c) {
          / ((2.0 + g2) * denom * sqrt(denom));
 }
 
-vec3 sample_HG_phase(vec3 dir, float g, inout uint rng) { // Claude generated, this is inversion sampling
+vec3 sample_HG_phase(vec3 dir, float g, inout uint rng) { // AI generated
     float u1 = rand(rng);
     float u2 = rand(rng);
 
@@ -199,6 +218,53 @@ vec3 sample_HG_phase(vec3 dir, float g, inout uint rng) { // Claude generated, t
     vec3 t, b;
     basis(dir, t, b);
     return sin_theta * cos(phi) * t + sin_theta * sin(phi) * b + cos_theta * dir;
+}
+
+vec3 sample_draine_phase(vec3 dir, float g, float alpha, inout uint rng) { // AI generated
+    float u1 = rand(rng);
+    float u2 = rand(rng);
+
+    float cos_theta;
+    if (abs(g) < 1e-3) {
+        cos_theta = 1.0 - 2.0 * u1;
+    } else {
+        float g2 = g * g;
+        float inv4g2 = 0.25 / g2;
+        float c0 = 1.0 + alpha * (1.0 + g2) * (1.0 + g2) * inv4g2;
+        float c1 = -alpha * (1.0 + g2) * (0.5 / g2);
+        float c2 = alpha * (1.0 / (12.0 * g2));
+
+        float xMin = 1.0 - g;
+        float xMax = 1.0 + g;
+        float fMin = -c0 / xMin + c1 * xMin + c2 * xMin * xMin * xMin;
+        float fMax = -c0 / xMax + c1 * xMax + c2 * xMax * xMax * xMax;
+        float target = mix(fMin, fMax, u1);
+
+        float x = (1.0 - g2) / (1.0 - g + 2.0 * g * u1);
+        for (int i = 0; i < 5; i++) {
+            float x2 = x * x;
+            float f  = -c0 / x + c1 * x + c2 * x2 * x;
+            float df =  c0 / x2 + c1 + 3.0 * c2 * x2;
+            x = clamp(x - (f - target) / df, xMin, xMax);
+        }
+
+        cos_theta = clamp((1.0 + g2 - x * x) / (2.0 * g), -1.0, 1.0);
+    }
+
+    float sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+    float phi = 6.2831853 * u2;
+
+    vec3 t, b;
+    basis(dir, t, b);
+    return sin_theta * cos(phi) * t + sin_theta * sin(phi) * b + cos_theta * dir;
+}
+
+vec3 sample_HG_draine(vec3 dir, inout uint rng) {
+    if (rand(rng) < w_D) {
+        return sample_draine_phase(dir, g_D, alpha, rng);
+    } else {
+        return sample_HG_phase(dir, g_HG, rng);
+    }
 }
 
 // == transmittance / optical depth calculations ==
@@ -294,11 +360,21 @@ vec3 shadeGround(vec3 gP, vec3 n, vec3 sunDir, inout uint rng) {
     return GROUND_ALBEDO / PI * SUN_INTENSITY * SUN_COLOR * sunAtt * NdotL;
 }
 // returns unattenuated radiance, path transmittance is applied by the caller
+
 vec3 shadeSunDisk(float cosT) {
-    // cos is decreasing, so the inner edge is the larger one: keep edge0 < edge1
-    float w = smoothstep(cos(SUN_ANGULAR_RADIUS), cos(SUN_ANGULAR_RADIUS * 0.9), cosT);
-    if (w <= 0.0) return vec3(0.0);
-    return SUN_RADIANCE * SUN_COLOR * w;
+    if (cosT <= cos(SUN_ANGULAR_RADIUS)) {
+        return vec3(0.0);
+    }
+
+    vec3 a = vec3(0.397, 0.503, 0.652); // coefficient for RGB wavelength (680 ,550 ,440)
+    a *= SUN_DARKENING_MULT;
+    float dist_center = acos(cosT) / SUN_ANGULAR_RADIUS;
+
+    float mu = sqrt(1.0 - dist_center * dist_center);
+
+    vec3 factor = pow(vec3(mu), a); 
+
+    return SUN_RADIANCE * SUN_COLOR * factor;
 }
 
 // == Atmosphere stuff ==
@@ -675,7 +751,7 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
 
         vec3 T_atmos_cloud = sunTransmittance(y, w_i, rng);
         // with NEE we directly find the incoming light instead of waiting to randomly sample it
-        col += throughput * SUN_INTENSITY * SUN_COLOR * HG_phase(HG_G, dot(rd, w_i)) * T_atmos_cloud;
+        col += throughput * SUN_INTENSITY * SUN_COLOR * HG_draine_phase(dot(rd, w_i)) * T_atmos_cloud;
 
         // here we do russian roulette with p = max(throughput)
         // this is because we dont want to skip paths with high "energy"
@@ -693,7 +769,7 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
         // since we sample the phase function for the next rd, we cancel out the phase term
         // aka L_ins = int(L(y, rd_new) * phase) -> pdf has phase -> int(L(y, rd_new) * phase / phase)
 
-        rd = sample_HG_phase(rd, HG_G, rng);
+        rd = sample_HG_draine(rd, rng);
         x = y;
     }
 

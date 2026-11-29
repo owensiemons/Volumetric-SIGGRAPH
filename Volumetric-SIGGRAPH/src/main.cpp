@@ -7,8 +7,6 @@ void cursor_move_callback(GLFWwindow* window, double xpos, double ypos);
 void cursor_press_callback(GLFWwindow* window, int button, int action, int mods);
 void process_input(GLFWwindow* window, Camera& camera);
 
-const bool kIsOffline = false; 
-const std::string kOutputFilename = "render_output.ppm";
 const int kOfflineSamples = 50;
 
 Scene scene;
@@ -241,6 +239,8 @@ int main() {
                 glfwPollEvents();
                 process_input(window, camera);
                 glFinish();
+
+                std::cout << "Sample " << i << " Complete" << std::endl;
             }
 
             // final post-process pass for png
