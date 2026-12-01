@@ -22,7 +22,7 @@ const vec3  SUN_DIR              = normalize(vec3(0.290204, -0.02 , -0.955741));
 const vec3  SUN_COLOR            = vec3(1.0, 1.0, 1.0);
 const vec3  SUN_INTENSITY        = vec3(12.0);   // irradiance
 const float SUN_ANGULAR_RADIUS   = 0.01465;      // angular radius of the disk
-const float SUN_SOLID_ANGLE      = PI * SUN_ANGULAR_RADIUS * SUN_ANGULAR_RADIUS;
+const float SUN_SOLID_ANGLE      = 2.0 * PI * (1.0 - cos(SUN_ANGULAR_RADIUS));
 const vec3  SUN_RADIANCE         = SUN_INTENSITY / SUN_SOLID_ANGLE; // radiance seen by camera
 const float SUN_DARKENING_MULT   = 1.0; // cosmetic enchancement, can scale up
 
@@ -267,6 +267,22 @@ vec3 sample_HG_draine(vec3 dir, inout uint rng) {
     }
 }
 
+vec3 sampleSun(out float pdf, inout uint rng) {
+    float u_1 = rand(rng);
+    float u_2 = rand(rng);
+    float phi = 2.0 * PI * u_2;
+
+    float cos_theta = mix(cos(SUN_ANGULAR_RADIUS), 1.0, u_1);
+    float sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+
+    vec3 t; vec3 b;
+    basis(SUN_DIR, t, b);
+
+    pdf = 1.0 / SUN_SOLID_ANGLE;
+
+    return sin_theta * cos(phi) * t + sin_theta * sin(phi) * b + cos_theta * SUN_DIR;
+}
+
 // == transmittance / optical depth calculations ==
 // integrate optical depth for just Rayleigh and Mie
 void integrateOpticalDepthAtmos(vec3 ro, vec3 rd, float t0, float t1, int N, float jitter,
@@ -366,7 +382,7 @@ vec3 shadeSunDisk(float cosT) {
         return vec3(0.0);
     }
 
-    vec3 a = vec3(0.397, 0.503, 0.652); // coefficient for RGB wavelength (680 ,550 ,440)
+    vec3 a = vec3(0.397, 0.503, 0.652); // coefficient for RGB wavelength (680, 550, 440)
     a *= SUN_DARKENING_MULT;
     float dist_center = acos(cosT) / SUN_ANGULAR_RADIUS;
 
@@ -655,6 +671,9 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
     // basically we always mult the next radiance() call by  mu_s(y) / mu_t(y) so we store those and use them at the end
     vec3 throughput = vec3(1.0);
 
+    float phase_pdf = 0.0;
+    float sun_pdf = 0.0;
+
     // to avoid stalling thread groups and the like we have a max depth, even though russian roulette early exits
     for (int depth = 0; depth < 256; depth++) {
 
@@ -715,9 +734,12 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
                 vec3 gP = x + rd * tGround0;
                 vec3 n  = normalize(gP - PLANET_CENTER);
                 bg += shadeGround(gP, n, SUN_DIR, rng);
+                col += throughput * (atmRad + T_atm * bg);
+            } else {
+                // MIS, we weight the radiance by power heuristic 
+                float w_phase = phase_pdf * phase_pdf / (phase_pdf * phase_pdf + sun_pdf * sun_pdf);
+                col += throughput * (atmRad + T_atm * w_phase * shadeSunDisk(dot(rd, SUN_DIR)));
             }
-
-            col += throughput * (atmRad + T_atm * bg);
 
             break;
         }
@@ -739,19 +761,18 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
 
         // == Next Event Estimation ==
 
-        // We treat the sun as a directional light here as it should be basically infinitely far
-        vec3 w_i = SUN_DIR;
-
-        // exit point of the cloud along the sun direction, found analytically
-        float ts0, ts1;
-        vec3 y_exit = y;
-        if (intersectSphere(y, w_i, CLOUD_CENTER, CLOUD_RADIUS, ts0, ts1)) {
-            y_exit = y + max(ts1, 0.0) * w_i;
-        }
+        // We no longer treat the sun as a directional light for MIS
+        vec3 w_i = sampleSun(sun_pdf, rng); // incoming light dir
 
         vec3 T_atmos_cloud = sunTransmittance(y, w_i, rng);
         // with NEE we directly find the incoming light instead of waiting to randomly sample it
-        col += throughput * SUN_INTENSITY * SUN_COLOR * HG_draine_phase(dot(rd, w_i)) * T_atmos_cloud;
+
+        phase_pdf = HG_draine_phase(dot(rd, w_i));
+
+        // MIS, we weight the radiance by power heuristic
+        float w_sun = sun_pdf * sun_pdf / (sun_pdf * sun_pdf + phase_pdf * phase_pdf);
+        col += throughput * shadeSunDisk(dot(w_i, SUN_DIR)) * phase_pdf * T_atmos_cloud * w_sun / sun_pdf;
+
 
         // here we do russian roulette with p = max(throughput)
         // this is because we dont want to skip paths with high "energy"
@@ -769,14 +790,12 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
         // since we sample the phase function for the next rd, we cancel out the phase term
         // aka L_ins = int(L(y, rd_new) * phase) -> pdf has phase -> int(L(y, rd_new) * phase / phase)
 
+        vec3 prev_rd = rd;
         rd = sample_HG_draine(rd, rng);
+
+        phase_pdf = HG_draine_phase(dot(rd, prev_rd));
         x = y;
     }
-
-    // you may have noticed that theres no computation of transmittance between x and y
-    // and we divide by mu_t a few times
-    // this is because our PDF for the full equation is mu_t * transmittance(x, y)
-    // which we divide the integrand by
 
     return col;
 }
