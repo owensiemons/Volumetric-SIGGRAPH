@@ -380,5 +380,9 @@ renders/
 .commandcode/
 
 *render_output.ppm
+*.png
 
 *.DS_Store
+
+
+

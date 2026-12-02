@@ -6,15 +6,13 @@ layout(location = 0) out vec4 fragColor;
 uniform vec2 iResolution;
 uniform int frame;
 
-uniform int postprocess;
-
 uniform vec3 CAMERA_POS;
 uniform vec3 CAMERA_DIR;
 uniform vec3 CAMERA_UP;
 uniform vec3 CAMERA_RIGHT;
 
 //Camera Parameters
-const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30°), half of the fov
+const float TAN_HALF_FOV         = 1.07735026918962576; // tan(30°), half of the fov
 
 //Post Process
 const float EXPOSURE              = 2.3;
@@ -35,9 +33,8 @@ const vec3  PLANET_CENTER        = vec3(0.0, -(PLANET_RADIUS + 0.1), 0.0);
 
 //Cloud Parameters
 const float HG_G = 0.85;
-const float SIGMA_S = 0.7;
-const float SIGMA_A = 0.2;
-
+const float SIGMA_S = 0.75;
+const float SIGMA_A = 0.25;
 const vec3  CLOUD_CENTER = vec3(0.0, 3.0, -10.0); 
 const float CLOUD_RADIUS = 2.5;
 
@@ -48,8 +45,8 @@ const vec3  BETA_MIE              = vec3(4.0e-3, 4.0e-3, 4.0e-3);
 const float MIE_SCALE_HEIGHT      = 1.2;
 const float MIE_G                 = 0.758;
 const float MIE_EXTINCTION_SCALE  = 1.1;
-const vec3  OZONE_ABSORPTION      = vec3(0.20556e-2, 0.49788e-2, 0.02136e-2);
-const float OZONE_CENTER          = 25.0;
+const vec3  OZONE_ABSORPTION      = vec3(0.4719e-3, 1.3656e-3, 0.0617e-3);
+const float OZONE_CENTER          = 24.0;
 const float OZONE_HALF_WIDTH      = 15.0;
 
 //Ground Parameters
@@ -59,11 +56,10 @@ const vec3  GROUND_ALBEDO         = vec3(0.20, 0.18, 0.15);
 const int ATM_SAMPLES   = 8;
 const int CLOUD_SAMPLES   = 1;
 const int ATM_CLOUD_SAMPLES = 8;
-const int MS_STEPS       = 3;
-const int MS_INTEGRATION = 3;
+const int MS_STEPS       = 2;
+const int MS_INTEGRATION = 2;
 
-const float dt = 0.01;
-const float SUN_CLOUD_DT = 0.1;
+const float dt = 0.05;
 
 
 // == RNG stuff ==
@@ -760,11 +756,7 @@ void main() {
     // full atmosphere transmittance * cloud transmittance * background color
     vec3 color = atmRad + T_front * cloud + T_atm * vec3(T_cloud) * bg;
 
-    if (postprocess == 1) {
-        fragColor = vec4(tonemap(color), 1.0);
-    } else {
-        fragColor = vec4(color, 1.0);
-    }
+    fragColor = vec4(tonemap(color), 1.0);
     
 }
 
