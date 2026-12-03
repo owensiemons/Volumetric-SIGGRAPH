@@ -13,12 +13,14 @@ set(SOURCES
     src/main.cpp
     src/shader_class.cpp
     src/camera_class.cpp
-    src/common.cpp)
+    src/common.cpp
+    src/astronomy.cpp)
 
 set(HEADERS
     src/shader_class.hpp
     src/camera_class.hpp
-    src/common.hpp)
+    src/common.hpp
+    src/astronomy.hpp)
 
 add_executable(Volumetric-SIGGRAPH ${SOURCES})
 target_sources(Volumetric-SIGGRAPH PRIVATE ${HEADERS})

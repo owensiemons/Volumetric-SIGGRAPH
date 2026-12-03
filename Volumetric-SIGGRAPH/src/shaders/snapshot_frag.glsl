@@ -18,8 +18,7 @@ const float TAN_HALF_FOV         = 1.07735026918962576; // tan(30°), half of th
 const float EXPOSURE              = 2.3;
 
 //Solar Parameters
-const vec3  SUN_TIME             = vec3(7.0, 43.0, 0.0); // hour, minute, second
-vec3        SUN_DIR;      
+uniform vec3 SUN_DIR;      
 const vec3  SUN_COLOR            = vec3(1.0, 1.0, 1.0);
 const vec3  SUN_INTENSITY        = vec3(12.0);   // irradiance
 const float SUN_ANGULAR_RADIUS   = 0.01465;      // angular radius of the disk
@@ -266,57 +265,6 @@ vec3 sample_HG_draine(vec3 dir, inout uint rng) {
     } else {
         return sample_HG_phase(dir, g_HG, rng);
     }
-}
-
-//SPA calculation
-vec3 SunDirection(float hour, float minute, float second) {
-    const float DEG2RAD = 0.017453292519943295;
-
-    const float LAT_RAD = 40.1053889 * DEG2RAD;
-    const float SIN_LAT = 0.6441957;
-    const float COS_LAT = 0.7648607;
-    const float LON_DEG = -88.2261389;
-
-    const float U_LAT   = atan(0.99664719 * tan(LAT_RAD));
-    const float Y_PAR   = 0.99664719 * sin(U_LAT);
-    const float X_PAR   = cos(U_LAT);
-
-    float dayFrac = ((hour + 5) + (minute + second / 60.0) / 60.0) / 24.0;
-    float d = 9761.5 + dayFrac;
-
-    float alphaDeg = 179.9885 + 0.8986 * dayFrac;
-    float deltaRad = (0.0050 - 0.3895 * dayFrac) * DEG2RAD;
-
-    const float SIN_XI = 4.2489e-5;
-
-    float nuDeg = mod(1.6227 + 360.98564737 * dayFrac, 360.0);
-    float hRad  = radians(mod(nuDeg + LON_DEG - alphaDeg + 720.0, 360.0));
-
-    float sinH = sin(hRad);
-    float cosH = cos(hRad);
-    float sinD = sin(deltaRad);
-    float cosD = cos(deltaRad);
-
-    float denom = cosD - X_PAR * SIN_XI * cosH;
-    float deltaAlphaRad = atan(-X_PAR * SIN_XI * sinH, denom);
-    float deltaPrimeRad = atan((sinD - Y_PAR * SIN_XI) * cos(deltaAlphaRad), denom);
-    float hPrimeRad     = hRad - deltaAlphaRad;
-
-    float sinElev = SIN_LAT * sin(deltaPrimeRad) + COS_LAT * cos(deltaPrimeRad) * cos(hPrimeRad);
-    float elevRad = asin(clamp(sinElev, -1.0, 1.0));
-    float zenithRad = (PI * 0.5) - elevRad;
-
-    float azmAstroRad = atan(
-        sin(hPrimeRad),
-        cos(hPrimeRad) * SIN_LAT - tan(deltaPrimeRad) * COS_LAT
-    );
-    float azimuthRad = azmAstroRad + PI;
-
-    return normalize(vec3(
-        sin(zenithRad) * cos(azimuthRad),
-        cos(zenithRad),
-        - sin(zenithRad) * sin(azimuthRad)
-    ));
 }
 
 vec3 sampleSun(out float pdf, inout uint rng) {
@@ -871,7 +819,6 @@ vec3 sampleClouds(vec3 ro, vec3 rd, inout uint rng, out float T) {
 
 void main() {
     vec2 fragCoord = gl_FragCoord.xy;
-    SUN_DIR = SunDirection(SUN_TIME.x, SUN_TIME.y, SUN_TIME.z);
     uint rng = rngSeed(uvec2(fragCoord), uint(frame));
 
     fragCoord += vec2(rand(rng) - 0.5, rand(rng) - 0.5);
