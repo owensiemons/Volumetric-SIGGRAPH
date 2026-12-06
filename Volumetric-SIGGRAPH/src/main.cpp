@@ -7,7 +7,7 @@ void cursor_move_callback(GLFWwindow* window, double xpos, double ypos);
 void cursor_press_callback(GLFWwindow* window, int button, int action, int mods);
 void process_input(GLFWwindow* window, Camera& camera);
 
-const int kOfflineSamples = 50;
+const int kOfflineSamples = 1000;
 
 Scene scene;
 
@@ -40,10 +40,10 @@ int main() {
 
 
     const char* vert_path = "src/shaders/vert.glsl";
-    const char* realtime_frag_path = "src/shaders/realtime_frag.glsl";
-    const char* realtime_post_path = "src/shaders/realtime_post.glsl";
-    const char* snapshot_frag_path = "src/shaders/snapshot_frag.glsl";
-    const char* snapshot_post_path = "src/shaders/snapshot_post.glsl";
+    const char* realtime_frag_path = "src/shaders/frag/realtime/realtime_frag.glsl";
+    const char* realtime_post_path = "src/shaders/postprocess/realtime_post.glsl";
+    const char* snapshot_frag_path = "src/shaders/frag/snapshot/snapshot_frag.glsl";
+    const char* snapshot_post_path = "src/shaders/postprocess/snapshot_post.glsl";
 
     Shader realtime_shaders(realtime_frag_path, vert_path);
     Shader snapshot_shaders(snapshot_frag_path, vert_path);
@@ -240,7 +240,7 @@ int main() {
                 process_input(window, camera);
                 glFinish();
 
-                std::cout << "Sample " << i << " Complete" << std::endl;
+                std::cout << "Sample " << i << " Complete" << "\n";
             }
 
             // final post-process pass for png
@@ -350,7 +350,7 @@ void cursor_move_callback(GLFWwindow* window, double xpos, double ypos) {
     scene.phi -= dy;
     scene.theta += dx;
     
-    const float limit = glm::half_pi<float>() - 0.0001f;
+    constexpr float limit = glm::half_pi<float>() - 0.0001f;
     scene.phi = glm::clamp(scene.phi, -limit, limit);
 
     scene.last_mouse_x = x_pos;
