@@ -25,19 +25,6 @@ const int MS_INTEGRATION = 2;
 const float dt = 0.1;
 
 
-bool intersectScene(vec3 ro, vec3 rd,
-                    out float tAtmo0,  out float tAtmo1,
-                    out float tGround0, out float tGround1,
-                    out bool  hitGround, inout uint rng)
-{
-
-    bool hitAtmo = intersectSphere(ro, rd, PLANET_CENTER,
-                                   ATMOSPHERE_RADIUS, tAtmo0, tAtmo1);
-    hitGround = hitAtmo &&
-                intersectSphere(ro, rd, PLANET_CENTER,
-                                PLANET_RADIUS, tGround0, tGround1);
-    return hitAtmo;
-}
 
 
 

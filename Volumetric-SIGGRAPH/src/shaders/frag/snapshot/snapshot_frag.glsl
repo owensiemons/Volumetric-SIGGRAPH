@@ -18,38 +18,16 @@ uniform vec3 CAMERA_RIGHT;
 const float MU_BAR_CLOUD = MU_S + MU_A;
 const vec3 MU_BAR_ATMOS = BETA_RAYLEIGH + MIE_EXTINCTION_SCALE * BETA_MIE + OZONE_ABSORPTION;
 
-
-//Rendering Samples
-const int ATM_SAMPLES   = 32;
-const int CLOUD_SAMPLES   = 3;
-const int ATM_CLOUD_SAMPLES = 4;
-const int MS_STEPS       = 3;
-const int MS_INTEGRATION = 3;
-
 // For now we only render one RGB channel per instance
 // makes things more simple and easier to start spectral rendering later
 int rgb;
 
-
-bool intersectScene(vec3 ro, vec3 rd,
-                    out float tAtmo0,  out float tAtmo1,
-                    out float tGround0, out float tGround1,
-                    out bool  hitGround, inout uint rng)
-{
-
-    bool hitAtmo = intersectSphere(ro, rd, PLANET_CENTER,
-                                   ATMOSPHERE_RADIUS, tAtmo0, tAtmo1);
-    hitGround = hitAtmo &&
-                intersectSphere(ro, rd, PLANET_CENTER,
-                                PLANET_RADIUS, tGround0, tGround1);
-    return hitAtmo;
-}
-
-
-float ozoneDensity(float h) {
+// density functions
+float ozoneDensity(float h) { // chapman profile
     float t = (h - OZONE_CENTER) / OZONE_SCALE_HEIGHT;
     return exp(0.5 * (1 - t - exp(-t)));
 }
+
 
 void mu_cloud(vec3 p, out float mu_s, out float mu_a) {
     mu_s = 0.0; mu_a = 0.0;
@@ -59,38 +37,38 @@ void mu_cloud(vec3 p, out float mu_s, out float mu_a) {
     }
 }
 
-void mu_rayleigh(vec3 p, out float mu_s, out float mu_a) {
-    float h = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0); // could pull this out in the future to avoid 3x calc
+void mu_rayleigh(vec3 p, float h, out float mu_s, out float mu_a) {
     mu_s = BETA_RAYLEIGH[rgb] * exp(-h / RAYLEIGH_SCALE_HEIGHT);
     mu_a = 0.0;
 }
 
-void mu_mie(vec3 p, out float mu_s, out float mu_a) {
-    float h = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0);
+void mu_mie(vec3 p, float h, out float mu_s, out float mu_a) {
     mu_s = BETA_MIE[rgb] * exp(-h / MIE_SCALE_HEIGHT);
     mu_a = (MIE_EXTINCTION_SCALE - 1.0) * mu_s;
 }
 
-void mu_ozone(vec3 p, out float mu_s, out float mu_a) {
-    float h = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0);
+void mu_ozone(vec3 p, float h, out float mu_s, out float mu_a) {
     mu_s = 0.0;
     mu_a = OZONE_ABSORPTION[rgb] * ozoneDensity(h);
 }
 
 void mu_atmos(vec3 p, out float mu_s, out float mu_a) {
+    float h = max(length(p - PLANET_CENTER) - PLANET_RADIUS, 0.0);
+
     float mu_s_rayleigh; float mu_a_rayleigh;
-    mu_rayleigh(p, mu_s_rayleigh, mu_a_rayleigh);
+    mu_rayleigh(p, h, mu_s_rayleigh, mu_a_rayleigh);
 
     float mu_s_mie; float mu_a_mie;
-    mu_mie(p, mu_s_mie, mu_a_mie);
+    mu_mie(p, h, mu_s_mie, mu_a_mie);
 
     float mu_s_ozone; float mu_a_ozone;
-    mu_ozone(p, mu_s_ozone, mu_a_ozone);
+    mu_ozone(p, h, mu_s_ozone, mu_a_ozone);
 
     mu_s = mu_s_rayleigh + mu_s_mie + mu_s_ozone;
     mu_a = mu_a_rayleigh + mu_a_mie + mu_a_ozone;
 }
 
+// ratio tracking / transmittance functions
 float cloudTransmittance(vec3 x, vec3 y, inout uint rng) {
     vec3 d = y - x;
     float len = length(d);
@@ -144,7 +122,6 @@ float sunTransmittance(vec3 x, vec3 sun_dir, inout uint rng) {
         return 0.0;
     }
 
-    
     float T_cloud = 1.0;
     float tC0, tC1;
     if (cloudInterval(x, sun_dir, tC0, tC1)) {
@@ -164,16 +141,7 @@ float sunTransmittance(vec3 x, vec3 sun_dir, inout uint rng) {
     return T_cloud * T_atmos;
 }
 
-// == Background stuff ==
-// returns unattenuated radiance, path transmittance is applied by the caller
-float shadeGround(vec3 gP, vec3 n, vec3 sunDir, inout uint rng) {
-    gP = gP + 1e-2 * n;
-    float sunAtt = sunTransmittance(gP, sunDir, rng);
-    float NdotL = max(dot(n, sunDir), 0.0);
-    return GROUND_ALBEDO[rgb] / PI * SUN_INTENSITY[rgb] * SUN_COLOR[rgb] * sunAtt * NdotL;
-}
-
-// returns unattenuated radiance, path transmittance is applied by the caller
+// shade objects
 float shadeSunDisk(float cosT) {
     if (cosT <= cos(SUN_ANGULAR_RADIUS)) {
         return 0.0;
@@ -191,24 +159,36 @@ float shadeSunDisk(float cosT) {
     return SUN_RADIANCE[rgb] * SUN_COLOR[rgb] * factor;
 }
 
-float free_flight_cloud(vec3 x, vec3 rd, float tMax, inout uint rng, out float ta, out bool collided) {
+float shadeGround(vec3 gP, vec3 n, vec3 sunDir, inout uint rng) {
+    float NdotL = dot(n, sunDir);
+    if (NdotL < 0.0) {
+        return 0.0;
+    }
+
+    float sunAtt = sunTransmittance(gP, sunDir, rng);
+    return GROUND_ALBEDO[rgb] * sunAtt * NdotL / PI;
+}
+
+// delta tracking functions
+float free_flight_cloud(vec3 x, vec3 rd, float tMax, inout uint rng,
+    out float ta, out float mu_s,
+    out float mu_a, out bool collided) {
+
     float tau = 0.0;
     collided = false;
 
     float tb;
-    if (!cloudInterval(x, rd, ta, tb)) {
-        return 99999.0; // temp
-    }
+    if (!cloudInterval(x, rd, ta, tb)) return -1.0;
 
+    if (ta < 0.0) ta = 0.0;
     if (tb > tMax) tb = tMax;
 
     float tau_max = tb - ta;
 
      for (int i = 0; i < 4096; i++) {
-        tau -= log(1.0 - max(rand(rng), 1e-7)) / MU_BAR_CLOUD;
+        tau -= log(max(1.0 - rand(rng), 1e-7)) / MU_BAR_CLOUD;
         if (tau >= tau_max) break;
 
-        float mu_s; float mu_a;
         mu_cloud(x + (ta + tau) * rd, mu_s, mu_a);
 
         if (rand(rng) < (mu_s + mu_a) / MU_BAR_CLOUD) {
@@ -220,15 +200,16 @@ float free_flight_cloud(vec3 x, vec3 rd, float tMax, inout uint rng, out float t
     return tau;
 }
 
-float free_flight_atmos(vec3 x, vec3 rd, float tMax, inout uint rng, out float ta, out bool collided, out uint type) {
+float free_flight_atmos(vec3 x, vec3 rd, float tMax, 
+    inout uint rng, out float ta, out float mu_s,
+    out float mu_a, out bool collided, out uint type) {
+
     float tau = 0.0;
     collided = false;
     type = 0u;
 
     float tb;
-    if (!intersectSphere(x, rd, PLANET_CENTER, ATMOSPHERE_RADIUS, ta, tb)) {
-        return 99999.0;
-    }
+    if (!intersectSphere(x, rd, PLANET_CENTER, ATMOSPHERE_RADIUS, ta, tb)) return -1.0;
 
     if (ta < 0.0) ta = 0.0;
     if (tb > tMax) tb = tMax;
@@ -236,20 +217,19 @@ float free_flight_atmos(vec3 x, vec3 rd, float tMax, inout uint rng, out float t
     float tau_max = tb - ta;
 
     for (int i = 0; i < 4096; i++) {
-        tau -= log(1.0 - max(rand(rng), 1e-7)) / MU_BAR_ATMOS[rgb];
+        tau -= log(max(1.0 - rand(rng), 1e-7)) / MU_BAR_ATMOS[rgb];
         if (tau >= tau_max) break;
 
-
-        float mu_s; float mu_a;
+        float h = max(length(x + (ta + tau) * rd - PLANET_CENTER) - PLANET_RADIUS, 0.0);
 
         float mu_s_rayleigh; float mu_a_rayleigh;
-        mu_rayleigh(x + (ta + tau) * rd, mu_s_rayleigh, mu_a_rayleigh);
+        mu_rayleigh(x + (ta + tau) * rd, h, mu_s_rayleigh, mu_a_rayleigh);
 
         float mu_s_mie; float mu_a_mie;
-        mu_mie(x + (ta + tau) * rd, mu_s_mie, mu_a_mie);
+        mu_mie(x + (ta + tau) * rd, h, mu_s_mie, mu_a_mie);
 
         float mu_s_ozone; float mu_a_ozone;
-        mu_ozone(x + (ta + tau) * rd, mu_s_ozone, mu_a_ozone);
+        mu_ozone(x + (ta + tau) * rd, h, mu_s_ozone, mu_a_ozone);
 
         mu_s = mu_s_rayleigh + mu_s_mie + mu_s_ozone;
         mu_a = mu_a_rayleigh + mu_a_mie + mu_a_ozone;
@@ -257,7 +237,6 @@ float free_flight_atmos(vec3 x, vec3 rd, float tMax, inout uint rng, out float t
 
         if (rand(rng) < (mu_s + mu_a) / MU_BAR_ATMOS[rgb]) {
             collided = true;
-
             float p_rayleigh = mu_s_rayleigh / max(mu_s_rayleigh + mu_s_mie, 1e-6);
 
             if (rand(rng) < p_rayleigh) {
@@ -265,7 +244,6 @@ float free_flight_atmos(vec3 x, vec3 rd, float tMax, inout uint rng, out float t
             } else { // No ozone since it only absorbs and we can attenuate throughput later
                 type = MIE;
             }
-
             break;
         }
     }
@@ -273,36 +251,73 @@ float free_flight_atmos(vec3 x, vec3 rd, float tMax, inout uint rng, out float t
     return tau;
 }
 
-float radiance(vec3 ro, vec3 rd, inout uint rng) {
-    vec3 x = ro;
+vec3 surfaceRadiance(inout float col, inout float throughput, inout vec3 x, vec3 rd, out float new_pdf, inout uint rng) {
+    vec3 normal = normalize(x - PLANET_CENTER);
+
+    x += 1e-2 * normal;
+
+    vec3 new_rd = sampleBRDF(GROUND, rd, normal, rng);
+    
+
+    float sun_pdf;
+    vec3 w_i = sampleSun(sun_pdf, rng);
+    float brdf_pdf = BRDF_PDF(GROUND, dot(normal, w_i));
+
+    float w_sun = sun_pdf * sun_pdf / (sun_pdf * sun_pdf + brdf_pdf * brdf_pdf);
+
+    col += throughput * shadeGround(x, normal, SUN_DIR, rng) * shadeSunDisk(dot(w_i, w_i)) * w_sun / sun_pdf;
+    throughput *= GROUND_ALBEDO[rgb];
+
+    new_pdf = BRDF_PDF(GROUND, dot(normal, new_rd));
+    return new_rd;
+
+}
+
+float radiance(vec3 x, vec3 rd, inout uint rng) {
     float col = 0.0;
+    // since we cant do recursion in glsl,
+    // throughput is the stand in where we
+    // multiply in coefficients of L_ins
     float throughput = 1.0;
 
     float phase_pdf = 0.0;
     float sun_pdf = 1.0 / SUN_SOLID_ANGLE;
+    bool hitPlanet = false;
+    vec3 groundNormal = vec3(0.0);
 
-    for (int depth = 0; depth < 256; depth++) {  
+    // We add in primary ray sun radiance here so it doesnt create noise
+    // with the binary delta tracking collisions
+    float s = shadeSunDisk(dot(rd, SUN_DIR));
+    if (s > 0.0) {
+        col += sunTransmittance(x, rd, rng) * s;
+    }
 
+    for (int depth = 0; depth < 512; depth++) {  
+
+        // intersection tests
         float tS0; float tS1;
-        intersectSphere(x, rd, PLANET_CENTER, ATMOSPHERE_RADIUS, tS0, tS1);
+        if (!intersectSphere(x, rd, PLANET_CENTER, ATMOSPHERE_RADIUS, tS0, tS1)) {
+            break;
+        }
 
         float tMax = tS1;
-
         float tG0; float tG1;
         if (intersectSphere(x, rd, PLANET_CENTER, PLANET_RADIUS, tG0, tG1)) {
             tMax = min(tG0, tS1);
+            hitPlanet = true;
         }
 
-    
+        // free flight sampling
         bool cloud_collided; bool atmos_collided;
         float cloud_ta; float atmos_ta;
+        float mu_s_cloud; float mu_a_cloud;
+        float mu_s_atmos; float mu_a_atmos;
         uint atmos_type;
 
-        float tau_cloud = free_flight_cloud(x, rd, tMax, rng, cloud_ta, cloud_collided);
-        float tau_atmos = free_flight_atmos(x, rd, tMax, rng, atmos_ta, atmos_collided, atmos_type);
+        float tau_cloud = free_flight_cloud(x, rd, tMax, rng, cloud_ta, mu_s_cloud, mu_a_cloud, cloud_collided);
+        float tau_atmos = free_flight_atmos(x, rd, tMax, rng, atmos_ta, mu_s_atmos, mu_a_atmos, atmos_collided, atmos_type);
 
         bool collided = cloud_collided || atmos_collided;
-
 
         float tau;
         uint winner_type;
@@ -316,48 +331,41 @@ float radiance(vec3 ro, vec3 rd, inout uint rng) {
         }
         
         if (!collided) {
+            // no collision -> shade objects
 
-            float tAtmo0, tAtmo1, tGround0, tGround1;
-            bool  hitGroundFlag;
-            bool  hitAtmo = intersectScene(x, rd,
-                                   tAtmo0, tAtmo1,
-                                   tGround0, tGround1,
-                                   hitGroundFlag, rng);
+            if (hitPlanet && tG0 > 1e-3) {
+                vec3 gP = x + rd * tG0;
 
-            float bg = 0.0;
-            if (hitGroundFlag && tGround0 > 1e-2) {
-                vec3 gP = x + rd * tGround0;
-                vec3 n  = normalize(gP - PLANET_CENTER);
-                col += throughput * shadeGround(gP, n, SUN_DIR, rng);
+                float surface_pdf;
+                rd = surfaceRadiance(col, throughput, gP, rd, surface_pdf, rng);
+                x = gP;
+
+                phase_pdf = surface_pdf;
+
+                hitPlanet = false;
+                continue;
             } else {
-                float w_phase;
-                if (depth == 0) {
-                    w_phase = 1.0;
-                } else {
-                    w_phase = phase_pdf * phase_pdf / (phase_pdf * phase_pdf + sun_pdf * sun_pdf);
-                }
-                
+                if (depth == 0) break; // we already did primary ray sun shading
+
+                // MIS with power heuristic
+                float w_phase = phase_pdf * phase_pdf / (phase_pdf * phase_pdf + sun_pdf * sun_pdf);
                 col += throughput * w_phase * shadeSunDisk(dot(rd, SUN_DIR));
-            }
-            if (depth == 0) {
-                return col;
+                break;
             }
 
-            break;
         }
 
-        vec3 y = x + tau * rd;
+        vec3 y = x + tau * rd; // interaction point
 
         float mu_s; float mu_a;
 
         if (winner_type == CLOUD) {
-             mu_cloud(y, mu_s, mu_a);
+            mu_s = mu_s_cloud;
+            mu_a = mu_a_cloud;
         } else {
-            mu_atmos(y, mu_s, mu_a);
+            mu_s = mu_s_atmos;
+            mu_a = mu_a_atmos;
         }
-
-        // can just pass in from free_flight instead
-
 
         throughput *= mu_s / max(mu_s + mu_a, 1e-6);
 
@@ -367,36 +375,25 @@ float radiance(vec3 ro, vec3 rd, inout uint rng) {
 
         float T_sun = sunTransmittance(y, w_i, rng);
 
+        // MIS with power heuristic
         float w_sun = sun_pdf * sun_pdf / (sun_pdf * sun_pdf + phase_pdf * phase_pdf);
-        col += throughput * shadeSunDisk(dot(w_i, SUN_DIR)) * T_sun * phase_pdf * w_sun / sun_pdf;
+        col += clamp(throughput * shadeSunDisk(dot(w_i, SUN_DIR)) * T_sun * phase_pdf * w_sun / sun_pdf, 0.0, 2.0); // temp clamping
 
         // Russian roulette
         float p = clamp(throughput, 0.001, 1.0);
         if (depth > 3) {
-            if (rand(rng) > p) {
-                break;
-            } else {
-                throughput /= p;
-            }
+            if (rand(rng) > p) break;
+            throughput /= p;
         }
 
+        hitPlanet = false;
         vec3 prev_rd = rd;
         rd = normalize(samplePhase(winner_type, rd, rng));
-
         phase_pdf = phasePDF(winner_type, dot(rd, prev_rd));
         x = y;
     }
 
-    return clamp(col, 0.0, 2.0);// temp
-}
-
-vec3 sampleScene(vec3 ro, vec3 rd, inout uint rng) {
-    vec3 acc = vec3(0.0);
-    for (int i = 0; i < CLOUD_SAMPLES; i++) {
-        acc[rgb] += radiance(ro, rd, rng);
-    }
-
-    return 3.0 * acc / float(CLOUD_SAMPLES);
+    return col;
 }
 
 void main() {
@@ -424,10 +421,19 @@ void main() {
         return;
     }
 
-    float tMin = max(tAtmo0, 0.0);
-    float tMax = (hitGroundFlag && tGround0 > 1e-2) ? tGround0 : tAtmo1;
-
-    vec3 color = sampleScene(ro, rd, rng);
+    vec3 color = vec3(0.0);
+    color[rgb] = 3.0 * radiance(ro, rd, rng);
 
     fragColor = vec4(color, 1.0);
 }
+
+
+/* TODO:
+spherical shells for MU_BAR_ATMOS
+spectral rendering
+better firefly reduction
+
+HG-Draine
+
+
+*/

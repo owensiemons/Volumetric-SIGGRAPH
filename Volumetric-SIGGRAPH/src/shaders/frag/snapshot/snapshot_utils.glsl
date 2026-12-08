@@ -4,6 +4,7 @@ const uint CLOUD = 0u;
 const uint RAYLEIGH = 1u;
 const uint MIE = 2u;
 const uint OZONE = 3u;
+const uint GROUND = 4u;
 
 vec3 sampleSun(out float pdf, inout uint rng) {
     float u_1 = rand(rng);
@@ -37,6 +38,22 @@ vec3 sampleRayleigh(vec3 dir, inout uint rng) {
     return sin_theta * cos(phi) * t + sin_theta * sin(phi) * b + cos_theta * dir;
 }
 
+// cosine weighted
+vec3 sampleLambertian(vec3 normal, inout uint rng) {
+    float u_1 = rand(rng);
+    float u_2 = rand(rng);
+
+    float z = u_1 * 2.0 - 1.0;
+    float theta = u_2 * 2.0 * PI;
+    float r = sqrt(max(0.0, 1.0 - z * z));
+
+    vec3 p = vec3(r * cos(theta), r * sin(theta), z) + normal;
+
+    vec3 dir = (dot(p, p) < 1e-6) ? normal : normalize(p);
+
+    return dir;
+}
+
 vec3 samplePhase(uint phase, vec3 dir, inout uint rng) {
     if (phase == CLOUD) {
         return sample_HG_phase(dir, HG_G, rng);
@@ -53,6 +70,15 @@ vec3 samplePhase(uint phase, vec3 dir, inout uint rng) {
     return vec3(-1.0);
 }
 
+vec3 sampleBRDF(uint type, vec3 dir, vec3 normal, inout uint rng) {
+    if (type == GROUND) {
+        return sampleLambertian(normal, rng);
+    }
+
+    return vec3(-1.0);
+}
+
+
 float phasePDF(uint phase, float cos_t) {
     if (phase == CLOUD) {
         return HG_phase(HG_G, cos_t);
@@ -64,6 +90,14 @@ float phasePDF(uint phase, float cos_t) {
 
     if (phase == MIE) { // we use HG for mie because no good sampling for cornette-shanks
         return HG_phase(MIE_G, cos_t);
+    }
+
+    return -1.0;
+}
+
+float BRDF_PDF(uint type, float cos_n) {
+    if (type == GROUND) {
+        return max(cos_n, 1e-6) / PI;
     }
 
     return -1.0;

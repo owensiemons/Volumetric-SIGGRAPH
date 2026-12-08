@@ -9,13 +9,13 @@ const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30°), half of the
 const float EXPOSURE              = 2.3;
 
 //Solar Parameters
-const vec3  SUN_DIR              = normalize(vec3(0.290204, -0.02, -0.955741));
+const vec3  SUN_DIR              = normalize(vec3(0.290204, 0.1, -0.955741));
 const vec3  SUN_COLOR            = vec3(1.0, 1.0, 1.0);
 const vec3  SUN_INTENSITY        = vec3(12.0);   // irradiance
 const float SUN_ANGULAR_RADIUS   = 0.01465;      // angular radius of the disk
 const float SUN_SOLID_ANGLE      = 2.0 * PI * (1.0 - cos(SUN_ANGULAR_RADIUS));
 const vec3  SUN_RADIANCE         = SUN_INTENSITY / SUN_SOLID_ANGLE; // radiance seen by camera
-const float SUN_DARKENING_MULT   = 1.0; // cosmetic enhancement, can scale up
+const float SUN_DARKENING_MULT   = 3.0; // cosmetic enhancement, can scale up
 
 //World Parameters
 const float PLANET_RADIUS        = 6375.0;
@@ -101,6 +101,21 @@ bool intersectSphere(vec3 ro, vec3 rd, vec3 center, float R, out float t0, out f
     t1 = t1p;
     return true;
 }
+
+bool intersectScene(vec3 ro, vec3 rd,
+                    out float tAtmo0,  out float tAtmo1,
+                    out float tGround0, out float tGround1,
+                    out bool  hitGround, inout uint rng)
+{
+
+    bool hitAtmo = intersectSphere(ro, rd, PLANET_CENTER,
+                                   ATMOSPHERE_RADIUS, tAtmo0, tAtmo1);
+    hitGround = hitAtmo &&
+                intersectSphere(ro, rd, PLANET_CENTER,
+                                PLANET_RADIUS, tGround0, tGround1);
+    return hitAtmo;
+}
+
 
 // analytic entry/exit interval of the cloud volume
 bool cloudInterval(vec3 ro, vec3 rd, out float t0, out float t1) {
