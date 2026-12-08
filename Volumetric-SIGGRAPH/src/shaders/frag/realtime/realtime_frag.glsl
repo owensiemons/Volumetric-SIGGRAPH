@@ -1,210 +1,51 @@
 #version 330 core
-#define PI 3.14159265359
+
+// This file is the fragment shader for realtime rendering
 
 layout(location = 0) out vec4 fragColor;
 
 uniform vec2 iResolution;
 uniform int frame;
-uniform int postprocess;
 
 uniform vec3 CAMERA_POS;
 uniform vec3 CAMERA_DIR;
 uniform vec3 CAMERA_UP;
 uniform vec3 CAMERA_RIGHT;
 
-//Camera Parameters
-const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30°), half of the fov
-
-//Post Process
-const float EXPOSURE              = 2.3;
-
-//Solar Parameters
-const vec3  SUN_DIR              = normalize(vec3(0.290204, 0.02, -0.955741)); // 
-const vec3  SUN_COLOR            = vec3(1.0, 1.0, 1.0);
-const vec3  SUN_INTENSITY        = vec3(12.0);   // irradiance
-const float SUN_ANGULAR_RADIUS   = 0.01465;      // angular radius of the disk
-const float SUN_SOLID_ANGLE      = PI * SUN_ANGULAR_RADIUS * SUN_ANGULAR_RADIUS;
-const vec3  SUN_RADIANCE         = SUN_INTENSITY / SUN_SOLID_ANGLE; // radiance seen by camera
-
-//World Parameters
-const float PLANET_RADIUS        = 6375.0;
-const float ATMOSPHERE_RADIUS    = 6560.0;
-const vec3  PLANET_CENTER        = vec3(0.0, -(PLANET_RADIUS + 0.1), 0.0);
-
-//Cloud Parameters
-const float HG_G = 0.85;
-const float SIGMA_S = 0.7;
-const float SIGMA_A = 0.2;
-const vec3  CLOUD_CENTER = vec3(0.0, 3.0, -10.0); 
-const float CLOUD_RADIUS = 2.5;
-
-//Atmosphere Parameters
-const vec3  BETA_RAYLEIGH         = vec3(5.8e-3, 1.35e-2, 3.31e-2);
-const float RAYLEIGH_SCALE_HEIGHT = 8.0;
-const vec3  BETA_MIE              = vec3(4.0e-3, 4.0e-3, 4.0e-3);
-const float MIE_SCALE_HEIGHT      = 1.2;
-const float MIE_G                 = 0.758;
-const float MIE_EXTINCTION_SCALE  = 1.1;
-
-//Ground Parameters
-const vec3  GROUND_ALBEDO         = vec3(0.20, 0.18, 0.15);
+#include "common.glsl" // has to be after uniforms
+#include "realtime_utils.glsl"
 
 //Rendering Samples
 const int ATM_SAMPLES   = 8;
 const int CLOUD_SAMPLES   = 1;
 const int ATM_CLOUD_SAMPLES = 8;
-const int MS_STEPS       = 3;
-const int MS_INTEGRATION = 3;
+const int MS_STEPS       = 2;
+const int MS_INTEGRATION = 2;
 
-const float dt = 0.01;
-const float SUN_CLOUD_DT = 0.1;
+const float dt = 0.1;
 
 
-// == RNG stuff ==
-uint pcg_hash(uint v) {
-    uint state = v * 747796405u + 2891336453u;
-    uint word  = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
+
+
+
+vec3 AtmosTransmittance(float odR, float odM, float odO) {
+    return exp(-((BETA_RAYLEIGH) * odR + BETA_MIE * MIE_EXTINCTION_SCALE * odM + OZONE_ABSORPTION * odO));
 }
 
-float rand(inout uint rng) {
-    rng = pcg_hash(rng);
-    return float(rng >> 8u) * (1.0 / 16777216.0);
-}
-
-uint rngSeed(uvec2 px, uint frameNum) {
-    uint idx = px.y * uint(iResolution.x) + px.x;
-    return pcg_hash(idx ^ pcg_hash(frameNum));
-}
-
-
-// == SDF stuff and other utils ==
-float sdf_sphere(vec3 p, vec3 center, float rad) {
-    return length(center - p) - rad;
-}
-
-float smin(float a, float b, float k) {
-    k *= 6.0;
-    float h = max( k-abs(a-b), 0.0 )/k;
-    return min( a, b ) - h*h*h*k*(1.0/6.0);
-}
-
-//define cloud 
-float map(vec3 p) {
-    float s1 = sdf_sphere(p, CLOUD_CENTER, CLOUD_RADIUS / 1.3);
-    float s2 = sdf_sphere(p, CLOUD_CENTER + vec3(0.2, 0.0, 0.0), CLOUD_RADIUS / 4.0);
-    return s1;//smin(s1, s2, 0.05);
-}
-
-vec3 tonemap(vec3 color) {
-    vec3 m = color * EXPOSURE;
-    m = 1.0 - exp(-max(m, vec3(0.0)));
-    return pow(clamp(m, 0.0, 1.0), vec3(1.0 / 2.2));
-}
-
-vec3 generateRay(vec2 fragCoord) {
-    vec2 uv = (fragCoord * 2.0 - iResolution.xy) / iResolution.y;
-    return normalize(CAMERA_DIR + uv.x * TAN_HALF_FOV * CAMERA_RIGHT
-                                + uv.y * TAN_HALF_FOV * CAMERA_UP);
-}
-
-bool intersectSphere(vec3 ro, vec3 rd, vec3 center, float R, out float t0, out float t1) {
-    vec3  oc = ro - center;
-    float b  = dot(rd, oc);
-    float d  = length(oc);
-    float h  = d - R;
-    float c  = h * (d + R);
-    float disc = b * b - c;
-    if (disc < 0.0) return false;
-    float s   = sqrt(disc);
-    float t1p = -b + s;
-    if (t1p < 0.0) return false;
-    float t0p = (abs(t1p) > 1e-6) ? (c / t1p) : (-b - s);
-    t0 = t0p;
-    t1 = t1p;
-    return true;
-}
-
-bool intersectScene(vec3 ro, vec3 rd,
-                    out float tAtmo0,  out float tAtmo1,
-                    out float tGround0, out float tGround1,
-                    out bool  hitGround, inout uint rng)
-{
-
-    bool hitAtmo = intersectSphere(ro, rd, PLANET_CENTER,
-                                   ATMOSPHERE_RADIUS, tAtmo0, tAtmo1);
-    hitGround = hitAtmo &&
-                intersectSphere(ro, rd, PLANET_CENTER,
-                                PLANET_RADIUS, tGround0, tGround1);
-    return hitAtmo;
-}
-
-// analytic entry/exit interval of the cloud volume
-bool cloudInterval(vec3 ro, vec3 rd, out float t0, out float t1) {
-    if (!intersectSphere(ro, rd, CLOUD_CENTER, CLOUD_RADIUS, t0, t1)) return false;
-    t0 = max(t0, 0.0);
-    return t1 > t0;
-}
-
-void basis(vec3 n, out vec3 t, out vec3 b) { // Claude generated
-    float s = n.z >= 0.0 ? 1.0 : -1.0;
-    float a = -1.0 / (s + n.z);
-    float c = n.x * n.y * a;
-    t = vec3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
-    b = vec3(c, s + n.y * n.y * a, -n.y);
-}
-
-vec3 AtmosTransmittance(float odR, float odM) {
-    return exp(-(BETA_RAYLEIGH * odR + BETA_MIE * MIE_EXTINCTION_SCALE * odM));
+float ozoneDensity(float h) {
+    return max(0.0, 1.0 - abs(h - OZONE_CENTER) / OZONE_HALF_WIDTH);
 }
 
 float mu_t(vec3 pos) {
-    if (map(pos) < 0.0) return SIGMA_A + SIGMA_S;
+    if (map(pos) < 0.0) return MU_A + MU_S;
     return 0.0;
-}
-
-// == phase functions ==
-float HG_phase(float g, float cos_t) {
-    float denom = 1.0 + g * g - 2.0 * g * cos_t;
-    return (1.0 - g * g) / (4.0 * PI * denom * sqrt(denom));
-}
-
-float phaseRayleigh(float c) {
-    return (3.0 / (16.0 * PI)) * (1.0 + c * c);
-}
-
-float phaseMie(float g, float c) {
-    float g2 = g * g;
-    float denom = max(1.0 + g2 - 2.0 * g * c, 1e-4);
-    return (3.0 / (8.0 * PI)) * ((1.0 - g2) * (1.0 + c * c))
-         / ((2.0 + g2) * denom * sqrt(denom));
-}
-
-vec3 sample_HG_phase(vec3 dir, float g, inout uint rng) { // Claude generated, this is inversion sampling
-    float u1 = rand(rng);
-    float u2 = rand(rng);
-
-    float cos_theta;
-    if (abs(g) < 1e-3) {
-        cos_theta = 1.0 - 2.0 * u1;
-    } else {
-        float sq = (1.0 - g * g) / (1.0 - g + 2.0 * g * u1);
-        cos_theta = (1.0 + g * g - sq * sq) / (2.0 * g);
-    }
-
-    float sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
-    float phi = 6.2831853 * u2;
-
-    vec3 t, b;
-    basis(dir, t, b);
-    return sin_theta * cos(phi) * t + sin_theta * sin(phi) * b + cos_theta * dir;
 }
 
 // == transmittance / optical depth calculations ==
 // integrate optical depth for just Rayleigh and Mie
 void integrateOpticalDepthAtmos(vec3 ro, vec3 rd, float t0, float t1, int N, float jitter,
-                           out float odR, out float odM) {
-    odR = 0.0; odM = 0.0;
+                           out float odR, out float odM, out float odO) {
+    odR = 0.0; odM = 0.0; odO = 0.0;
     float len = t1 - t0;
     if (len <= 0.0) return;
     for (int i = 0; i < N; i++) {
@@ -218,19 +59,20 @@ void integrateOpticalDepthAtmos(vec3 ro, vec3 rd, float t0, float t1, int N, flo
         float h  = length(p - PLANET_CENTER) - PLANET_RADIUS;
         h = max(h, 0.0);
         odR += exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
-        odM += exp(-h / MIE_SCALE_HEIGHT)     * ds;
+        odM += exp(-h / MIE_SCALE_HEIGHT)      * ds;
+        odO += ozoneDensity(h)                 * ds;
     }
 }
 
 // integrate optical depth for Rayleigh, Mie, AND cloud
 void integrateOpticalDepth(vec3 ro, vec3 rd, float t0, float t1, int N, float jitter,
-                           out float odR, out float odM, out float odC) {
+                           out float odR, out float odM, out float odO, out float odC) {
     odR = 0.0; odM = 0.0; odC = 0.0;
     
     float len = t1 - t0;
     if (len <= 0.0) return;
     
-    integrateOpticalDepthAtmos(ro, rd, t0, t1, N, jitter, odR, odM);
+    integrateOpticalDepthAtmos(ro, rd, t0, t1, N, jitter, odR, odM, odO);
 
     float ct0; float ct1; // if the cloud exists on the interval we give it a finer pass
     if (cloudInterval(ro, rd, ct0, ct1)) {
@@ -275,11 +117,11 @@ vec3 sunTransmittance(vec3 p, vec3 sunDir, float jitter) {
         return vec3(0.0);
     float sStart = max(tS0, 0.0);
     float sLen   = tS1 - sStart;
-    float ldR, ldM, ldC;
+    float ldR, ldM, ldO, ldC;
     integrateOpticalDepth(p + sunDir * sStart, sunDir, 0.0, sLen,
-                          ATM_SAMPLES, jitter, ldR, ldM, ldC);
+                          ATM_SAMPLES, jitter, ldR, ldM, ldO, ldC);
 
-    return AtmosTransmittance(ldR, ldM) * exp(-ldC);
+    return AtmosTransmittance(ldR, ldM, ldO) * exp(-ldC);
 }
 
 // == Background stuff ==
@@ -290,6 +132,7 @@ vec3 shadeGround(vec3 gP, vec3 n, vec3 sunDir, float jitter) {
     float NdotL = max(dot(n, sunDir), 0.0);
     return GROUND_ALBEDO / PI * SUN_INTENSITY * SUN_COLOR * sunAtt * NdotL;
 }
+
 // returns unattenuated radiance, path transmittance is applied by the caller
 vec3 shadeSunDisk(float cosT) {
     // cos is decreasing, so the inner edge is the larger one: keep edge0 < edge1
@@ -327,14 +170,14 @@ vec3 multiScatterApprox(vec3 p, float h) {
         float s0, s1;
         if (!intersectSphere(q, SUN_DIR, PLANET_CENTER, ATMOSPHERE_RADIUS, s0, s1)) continue;
         float sStart = max(s0, 0.0);
-        float ldR, ldM;
+        float ldR, ldM, ldO;
         integrateOpticalDepthAtmos(q + SUN_DIR * sStart, SUN_DIR, 0.0, s1 - sStart,
-                              MS_INTEGRATION, 0.5, ldR, ldM);
-        vec3 T_sun = AtmosTransmittance(ldR, ldM);
+                              MS_INTEGRATION, 0.5, ldR, ldM, ldO);
+        vec3 T_sun = AtmosTransmittance(ldR, ldM, ldO);
 
-        float pR, pM;
-        integrateOpticalDepthAtmos(q, -up, 0.0, sk, MS_INTEGRATION, 0.5, pR, pM);
-        vec3 T_qp = AtmosTransmittance(pR, pM);
+        float pR, pM, pO;
+        integrateOpticalDepthAtmos(q, -up, 0.0, sk, MS_INTEGRATION, 0.5, pR, pM, pO);
+        vec3 T_qp = AtmosTransmittance(pR, pM, pO);
 
         float rhoR = exp(-hq / RAYLEIGH_SCALE_HEIGHT);
         float rhoM = exp(-hq / MIE_SCALE_HEIGHT);
@@ -355,13 +198,15 @@ void traceAtmosphereAndCloud(vec3 ro, vec3 rd,
                      out vec3 inscatterM,
                      out vec3 inscatterMS,
                      out float odR,
-                     out float odM)
+                     out float odM,
+                     out float odO)
 {
     inscatterR  = vec3(0.0);
     inscatterM  = vec3(0.0);
     inscatterMS = vec3(0.0);
     odR = 0.0;
     odM = 0.0;
+    odO = 0.0;
 
     // first integrate from start to cloud
 
@@ -381,11 +226,13 @@ void traceAtmosphereAndCloud(vec3 ro, vec3 rd,
 
         float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
         float dzM = exp(-h / MIE_SCALE_HEIGHT)      * ds;
+        float dzO = ozoneDensity(h)                 * ds;
 
-        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
+        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM, odO + 0.5 * dzO);
 
         odR += dzR;
         odM += dzM;
+        odO += dzO;
 
         float jitS = rand(rng);
         vec3 sunAtt = sunTransmittance(p, SUN_DIR, jitS);
@@ -410,13 +257,15 @@ void traceAtmosphereAndCloud(vec3 ro, vec3 rd,
 
             float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * step_size;
             float dzM = exp(-h / MIE_SCALE_HEIGHT)      * step_size;
+            float dzO = ozoneDensity(h)                 * step_size;
             float dzC = mu_t(curr)                      * step_size;
 
-            vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
+            vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM, odO + 0.5 * dzO);
             vec3 cloudAtt = vec3(exp(-(odC + 0.5 * dzC)));
 
             odR += dzR;
             odM += dzM;
+            odO += dzO;
             odC += dzC;
 
             float jitS = rand(rng);
@@ -452,11 +301,13 @@ void traceAtmosphereAndCloud(vec3 ro, vec3 rd,
 
         float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
         float dzM = exp(-h / MIE_SCALE_HEIGHT)      * ds;
-
-        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
+        float dzO = ozoneDensity(h)                 * ds;
+ 
+        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM, odO + 0.5 * dzO);
 
         odR += dzR;
         odM += dzM;
+        odO += dzO;
 
         float jitS = rand(rng);
         vec3 sunAtt = sunTransmittance(p, SUN_DIR, jitS);
@@ -476,13 +327,15 @@ void traceAtmosphere(vec3 ro, vec3 rd,
                      out vec3 inscatterM,
                      out vec3 inscatterMS,
                      out float odR,
-                     out float odM)
+                     out float odM,
+                     out float odO)
 {
     inscatterR  = vec3(0.0);
     inscatterM  = vec3(0.0);
     inscatterMS = vec3(0.0);
     odR = 0.0;
     odM = 0.0;
+    odO = 0.0;
 
 
     float len = max(tMax - tMin, 1e-4);
@@ -501,11 +354,13 @@ void traceAtmosphere(vec3 ro, vec3 rd,
 
         float dzR = exp(-h / RAYLEIGH_SCALE_HEIGHT) * ds;
         float dzM = exp(-h / MIE_SCALE_HEIGHT)      * ds;
+        float dzO = ozoneDensity(h)                 * ds;
 
-        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM);
+        vec3 atmosAtt = AtmosTransmittance(odR + 0.5 * dzR, odM + 0.5 * dzM, odO + 0.5 * dzO);
 
         odR += dzR;
         odM += dzM;
+        odO += dzO;
 
         float jitS = rand(rng);
         vec3 sunAtt = sunTransmittance(p, SUN_DIR, jitS);
@@ -528,17 +383,17 @@ void atmosRadTrans(vec3 ro, vec3 rd,
                      ) {
 
     vec3  aR, aM, aMS;
-    float aOdR, aOdM;
+    float aOdR, aOdM, aOdO;
 
     if (hasCloud) {
         traceAtmosphereAndCloud(ro, rd, tMin, tMax, tCloud0, tCloud1, hasCloud, rng,
-                    aR, aM, aMS, aOdR, aOdM);
+                    aR, aM, aMS, aOdR, aOdM, aOdO);
     } else {
         traceAtmosphere(ro, rd, tMin, tMax, rng,
-                    aR, aM, aMS, aOdR, aOdM);
+                    aR, aM, aMS, aOdR, aOdM, aOdO);
     }
 
-    T_atm = AtmosTransmittance(aOdR, aOdM);
+    T_atm = AtmosTransmittance(aOdR, aOdM, aOdO);
 
     float cosT   = dot(rd, SUN_DIR);
     atmRad    = SUN_INTENSITY * SUN_COLOR * (
@@ -560,7 +415,7 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
     // basically we always mult the next radiance() call by  mu_s(y) / mu_t(y) so we store those and use them at the end
     vec3 throughput = vec3(1.0);
 
-    float mu_bar = SIGMA_A + SIGMA_S;
+    float mu_bar = MU_A + MU_S;
 
     // to avoid stalling thread groups and the like we have a max depth, even though russian roulette early exits
     for (int depth = 0; depth < 256; depth++) {
@@ -597,10 +452,10 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
             if (depth == 0) break;
             // We escape the cloud, add in light from the atmosphere
 
-            float vOdR; float vOdM;
+            float vOdR; float vOdM; float vOdO;
 
-            integrateOpticalDepthAtmos(x, rd, 0.0, tb, ATM_SAMPLES / 2 + 1, rand(rng), vOdR, vOdM);
-            vec3 T_atmos_in_cloud = AtmosTransmittance(vOdR, vOdM);
+            integrateOpticalDepthAtmos(x, rd, 0.0, tb, ATM_SAMPLES / 2 + 1, rand(rng), vOdR, vOdM, vOdO);
+            vec3 T_atmos_in_cloud = AtmosTransmittance(vOdR, vOdM, vOdO);
 
             throughput *= T_atmos_in_cloud;
 
@@ -633,15 +488,15 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
 
         // one SDF evaluation at the interaction point gives the scattering coefficient
         float sdf_y = map(y);
-        float sigma_t = sdf_y < 0.0 ? (SIGMA_A + SIGMA_S) : 0.0;
+        float sigma_t = sdf_y < 0.0 ? (MU_A + MU_S) : 0.0;
 
-        float vOdR; float vOdM;
+        float vOdR; float vOdM; float vOdO;
 
-        integrateOpticalDepthAtmos(x, rd, 0.0, ta + tau, ATM_SAMPLES / 2 + 1, rand(rng), vOdR, vOdM);
-        vec3 T_atmos_in_cloud = AtmosTransmittance(vOdR, vOdM);
+        integrateOpticalDepthAtmos(x, rd, 0.0, ta + tau, ATM_SAMPLES / 2 + 1, rand(rng), vOdR, vOdM, vOdO);
+        vec3 T_atmos_in_cloud = AtmosTransmittance(vOdR, vOdM, vOdO);
 
         // update throughput for scattering
-        throughput *= (sdf_y < 0.0 ? SIGMA_S : 0.0) / max(sigma_t, 1e-6) * T_atmos_in_cloud;
+        throughput *= (sdf_y < 0.0 ? MU_S : 0.0) / max(sigma_t, 1e-6) * T_atmos_in_cloud;
 
 
         // == Next Event Estimation ==
@@ -663,7 +518,7 @@ vec3 cloudRadiance(vec3 ro, vec3 rd, inout uint rng) {
         // here we do russian roulette with p = max(throughput)
         // this is because we dont want to skip paths with high "energy"
         // same reason we only do RR with depth > 3
-        float p = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.1, 1.0);
+        float p = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.1, 0.5);
         if (depth > 3) {
             if (rand(rng) > p) {
                 break;
@@ -721,7 +576,7 @@ void main() {
                                    tGround0, tGround1,
                                    hitGroundFlag, rng);
     if (!hitAtmo) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        fragColor = vec4(tonemap(shadeSunDisk(dot(rd, SUN_DIR))), 1.0);
         return;
     }
 
@@ -748,10 +603,10 @@ void main() {
         cloud = sampleClouds(ro, rd, rng, T_cloud);
         
         // atmosphere between the camera and the cloud, used to attenuate the cloud's in-scatter
-        float vOdR, vOdM;
+        float vOdR, vOdM, vOdO;
         // we dont need the full integrateOpticalDepth func since the cloud is guaranteed not to exist here
-        integrateOpticalDepthAtmos(ro, rd, tMin, tCloud0, ATM_SAMPLES, rand(rng), vOdR, vOdM);
-        T_front = AtmosTransmittance(vOdR, vOdM);
+        integrateOpticalDepthAtmos(ro, rd, tMin, tCloud0, ATM_SAMPLES, rand(rng), vOdR, vOdM, vOdO);
+        T_front = AtmosTransmittance(vOdR, vOdM, vOdO);
     }
 
 
@@ -770,20 +625,6 @@ void main() {
     // full atmosphere transmittance * cloud transmittance * background color
     vec3 color = atmRad + T_front * cloud + T_atm * vec3(T_cloud) * bg;
 
-    if (postprocess == 1) {
-        fragColor = vec4(tonemap(color), 1.0);
-    } else {
-        fragColor = vec4(color, 1.0);
-    }
+    fragColor = vec4(tonemap(color), 1.0);
     
 }
-
-/*
-
-Problems and in progress stuff
-
-
-different (biased) quadrature for atmosphere depending on if the cloud exists (seams)
-    - current fix is that they both converge to the same val with higher ATMOS_SAMPLES
-
-*/
