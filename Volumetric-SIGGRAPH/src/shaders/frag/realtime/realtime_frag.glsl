@@ -18,13 +18,11 @@ uniform vec3 CAMERA_RIGHT;
 //Rendering Samples
 const int ATM_SAMPLES   = 8;
 const int CLOUD_SAMPLES   = 1;
-const int ATM_CLOUD_SAMPLES = 8;
+const int ATM_CLOUD_SAMPLES = 4;
 const int MS_STEPS       = 2;
 const int MS_INTEGRATION = 2;
 
 const float dt = 0.1;
-
-
 
 
 

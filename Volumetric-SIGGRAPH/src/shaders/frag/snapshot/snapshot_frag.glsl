@@ -28,7 +28,6 @@ float ozoneDensity(float h) { // chapman profile
     return exp(0.5 * (1 - t - exp(-t)));
 }
 
-
 void mu_cloud(vec3 p, out float mu_s, out float mu_a) {
     mu_s = 0.0; mu_a = 0.0;
     if (map(p) < 0.0) {
@@ -171,8 +170,8 @@ float shadeGround(vec3 gP, vec3 n, vec3 sunDir, inout uint rng) {
 
 // delta tracking functions
 float free_flight_cloud(vec3 x, vec3 rd, float tMax, inout uint rng,
-    out float ta, out float mu_s,
-    out float mu_a, out bool collided) {
+        out float ta, out float mu_s,
+        out float mu_a, out bool collided) {
 
     float tau = 0.0;
     collided = false;
@@ -201,8 +200,8 @@ float free_flight_cloud(vec3 x, vec3 rd, float tMax, inout uint rng,
 }
 
 float free_flight_atmos(vec3 x, vec3 rd, float tMax, 
-    inout uint rng, out float ta, out float mu_s,
-    out float mu_a, out bool collided, out uint type) {
+        inout uint rng, out float ta, out float mu_s,
+        out float mu_a, out bool collided, out uint type) {
 
     float tau = 0.0;
     collided = false;
@@ -251,13 +250,40 @@ float free_flight_atmos(vec3 x, vec3 rd, float tMax,
     return tau;
 }
 
+// manages free flight calls for clarity
+void free_flight(vec3 x, vec3 rd, float tMax, inout uint rng, out bool collided,
+        out uint winner_type, out float tau, out float mu_s, out float mu_a) {
+
+    bool cloud_collided; bool atmos_collided;
+    float cloud_ta; float atmos_ta;
+    float mu_s_cloud; float mu_a_cloud;
+    float mu_s_atmos; float mu_a_atmos;
+    uint atmos_type;
+
+    float tau_cloud = free_flight_cloud(x, rd, tMax, rng, cloud_ta, mu_s_cloud, mu_a_cloud, cloud_collided);
+    float tau_atmos = free_flight_atmos(x, rd, tMax, rng, atmos_ta, mu_s_atmos, mu_a_atmos, atmos_collided, atmos_type);
+
+    collided = cloud_collided || atmos_collided;
+
+    if (!atmos_collided || (cloud_collided && (cloud_ta + tau_cloud < atmos_ta + tau_atmos))) {
+        winner_type = CLOUD;
+        tau = cloud_ta + tau_cloud;
+        mu_s = mu_s_cloud;
+        mu_a = mu_a_cloud;
+    } else {
+        winner_type = atmos_type;
+        tau = atmos_ta + tau_atmos;
+        mu_s = mu_s_atmos;
+        mu_a = mu_a_atmos;
+    }
+}
+
 vec3 surfaceRadiance(inout float col, inout float throughput, inout vec3 x, vec3 rd, out float new_pdf, inout uint rng) {
     vec3 normal = normalize(x - PLANET_CENTER);
 
     x += 1e-2 * normal;
 
     vec3 new_rd = sampleBRDF(GROUND, rd, normal, rng);
-    
 
     float sun_pdf;
     vec3 w_i = sampleSun(sun_pdf, rng);
@@ -270,7 +296,6 @@ vec3 surfaceRadiance(inout float col, inout float throughput, inout vec3 x, vec3
 
     new_pdf = BRDF_PDF(GROUND, dot(normal, new_rd));
     return new_rd;
-
 }
 
 float radiance(vec3 x, vec3 rd, inout uint rng) {
@@ -293,7 +318,6 @@ float radiance(vec3 x, vec3 rd, inout uint rng) {
     }
 
     for (int depth = 0; depth < 512; depth++) {  
-
         // intersection tests
         float tS0; float tS1;
         if (!intersectSphere(x, rd, PLANET_CENTER, ATMOSPHERE_RADIUS, tS0, tS1)) {
@@ -308,30 +332,12 @@ float radiance(vec3 x, vec3 rd, inout uint rng) {
         }
 
         // free flight sampling
-        bool cloud_collided; bool atmos_collided;
-        float cloud_ta; float atmos_ta;
-        float mu_s_cloud; float mu_a_cloud;
-        float mu_s_atmos; float mu_a_atmos;
-        uint atmos_type;
-
-        float tau_cloud = free_flight_cloud(x, rd, tMax, rng, cloud_ta, mu_s_cloud, mu_a_cloud, cloud_collided);
-        float tau_atmos = free_flight_atmos(x, rd, tMax, rng, atmos_ta, mu_s_atmos, mu_a_atmos, atmos_collided, atmos_type);
-
-        bool collided = cloud_collided || atmos_collided;
-
-        float tau;
-        uint winner_type;
-
-        if (!atmos_collided || (cloud_collided && (cloud_ta + tau_cloud < atmos_ta + tau_atmos))) {
-            winner_type = CLOUD;
-            tau = cloud_ta + tau_cloud;
-        } else {
-            winner_type = atmos_type;
-            tau = atmos_ta + tau_atmos;
-        }
+        bool collided; float tau; uint winner_type;
+        float mu_s; float mu_a;
+        free_flight(x, rd, tMax, rng, collided, winner_type, tau, mu_s, mu_a);
         
         if (!collided) {
-            // no collision -> shade objects
+            // no collision -> shade ground / sun
 
             if (hitPlanet && tG0 > 1e-3) {
                 vec3 gP = x + rd * tG0;
@@ -344,28 +350,18 @@ float radiance(vec3 x, vec3 rd, inout uint rng) {
 
                 hitPlanet = false;
                 continue;
-            } else {
-                if (depth == 0) break; // we already did primary ray sun shading
-
-                // MIS with power heuristic
-                float w_phase = phase_pdf * phase_pdf / (phase_pdf * phase_pdf + sun_pdf * sun_pdf);
-                col += throughput * w_phase * shadeSunDisk(dot(rd, SUN_DIR));
-                break;
             }
+            
+            if (depth == 0) break; // we already did primary ray sun shading
+
+            // MIS with power heuristic
+            float w_phase = phase_pdf * phase_pdf / (phase_pdf * phase_pdf + sun_pdf * sun_pdf);
+            col += throughput * w_phase * shadeSunDisk(dot(rd, SUN_DIR));
+            break;
 
         }
 
         vec3 y = x + tau * rd; // interaction point
-
-        float mu_s; float mu_a;
-
-        if (winner_type == CLOUD) {
-            mu_s = mu_s_cloud;
-            mu_a = mu_a_cloud;
-        } else {
-            mu_s = mu_s_atmos;
-            mu_a = mu_a_atmos;
-        }
 
         throughput *= mu_s / max(mu_s + mu_a, 1e-6);
 
@@ -407,21 +403,7 @@ void main() {
     vec3 ro = CAMERA_POS;
     vec3 rd = generateRay(fragCoord);
 
-
-    float tAtmo0, tAtmo1, tGround0, tGround1;
-    bool  hitGroundFlag;
-    bool  hitAtmo = intersectScene(ro, rd,
-                                   tAtmo0, tAtmo1,
-                                   tGround0, tGround1,
-                                   hitGroundFlag, rng);
-    if (!hitAtmo) {
-        // if we dont hit the atmosphere we also dont hit the ground
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-        fragColor[rgb] = 3.0 * shadeSunDisk(dot(rd, SUN_DIR));
-        return;
-    }
-
-    vec3 color = vec3(0.0);
+    vec3 color = vec3(0.0); // 3x because we're picking just one channel
     color[rgb] = 3.0 * radiance(ro, rd, rng);
 
     fragColor = vec4(color, 1.0);
