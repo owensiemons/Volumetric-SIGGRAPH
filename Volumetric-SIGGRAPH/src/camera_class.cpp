@@ -23,3 +23,5 @@ void Camera::cam_update(float theta, float phi) {
     right = glm::vec3(roll_rot * glm::vec4(right, 0.0));
     up = glm::vec3(roll_rot * glm::vec4(up, 0.0));
 }
+
+// in future maybe make mouse movement rotate with roll? nontrivial

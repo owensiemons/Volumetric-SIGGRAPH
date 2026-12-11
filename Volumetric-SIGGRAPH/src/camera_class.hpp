@@ -58,7 +58,7 @@ public:
     glm::vec3 up;
 
     float move_speed = 0.10;
-    float rot_speed = 0.02;
+    float rot_speed = 0.01;
     float FOV = 90.0;
 private:
     bool _is_initialized = false;
