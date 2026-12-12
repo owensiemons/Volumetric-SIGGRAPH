@@ -151,6 +151,7 @@
     <ClCompile Include="src\camera_class.cpp" />
     <ClCompile Include="src\common.cpp" />
     <ClCompile Include="src\shader_class.cpp" />
+    <ClCompile Include="src\astronomy.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="vcpkg.json" />

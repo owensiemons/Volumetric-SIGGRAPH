@@ -3,13 +3,13 @@
 // This file is for constants and functions used in both realtime and offline shaders
 
 //Camera Parameters
-const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30°), half of the fov
+const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30ï¿½), half of the fov
 
 //Post Process
 const float EXPOSURE              = 2.3;
 
 //Solar Parameters
-const vec3  SUN_DIR              = normalize(vec3(0.290204, 0.1, -0.955741));
+uniform vec3 SUN_DIR;   
 const vec3  SUN_COLOR            = vec3(1.0, 1.0, 1.0);
 const vec3  SUN_INTENSITY        = vec3(12.0);   // irradiance
 const float SUN_ANGULAR_RADIUS   = 0.01465;      // angular radius of the disk

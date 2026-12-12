@@ -26,14 +26,3 @@ add_executable(Volumetric-SIGGRAPH ${SOURCES})
 target_sources(Volumetric-SIGGRAPH PRIVATE ${HEADERS})
 
 target_link_libraries(Volumetric-SIGGRAPH PRIVATE glfw glad::glad PNG::PNG glm::glm)
-
-add_custom_command(TARGET Volumetric-SIGGRAPH POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:Volumetric-SIGGRAPH>/src
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vert.glsl
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/realtime_frag.glsl
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/realtime_post.glsl
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/snapshot_frag.glsl
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/snapshot_post.glsl
-        $<TARGET_FILE_DIR:Volumetric-SIGGRAPH>/src
-)
