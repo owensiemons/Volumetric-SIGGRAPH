@@ -12,6 +12,8 @@
 #include <vector>
 #include <chrono>
 #include <span>
+#include <cmath>
+#include <algorithm>
 
 struct Scene {
     bool realtime = false;

@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "shader_class.hpp"
 #include "camera_class.hpp"
+#include "astronomy.hpp"
 
 void key_press_callback(GLFWwindow* window, int key, int scancode, int action, int mods);
 void cursor_move_callback(GLFWwindow* window, double xpos, double ypos);
@@ -8,6 +9,13 @@ void cursor_press_callback(GLFWwindow* window, int button, int action, int mods)
 void process_input(GLFWwindow* window, Camera& camera);
 
 const int kOfflineSamples = 1000;
+
+const int kSunLocalYear = 2026;
+const int kSunLocalMonth = 8;
+const int kSunLocalDay = 21;
+const int kSunLocalHour = 6;
+const int kSunLocalMinute = 20;
+const double kSunLocalSecond = 0.0;
 
 Scene scene;
 
@@ -18,7 +26,7 @@ int main() {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 
-    GLFWwindow* window = glfwCreateWindow(1200, 900, "OpenGL Setup", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(800, 450, "OpenGL Setup", nullptr, nullptr);
     if (!window) { glfwTerminate(); return -1; }
     glfwMakeContextCurrent(window);
 
@@ -67,6 +75,19 @@ int main() {
     int camDirLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "CAMERA_DIR");
     int camUpLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "CAMERA_UP");
     int camRightLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "CAMERA_RIGHT");
+
+    const Vec3 sun = SolarPositionAlgorithm::compute(
+        kSunLocalYear, kSunLocalMonth, kSunLocalDay, kSunLocalHour, kSunLocalMinute, kSunLocalSecond);
+    const float sun_x = static_cast<float>(sun.x);
+    const float sun_y = static_cast<float>(sun.y);
+    const float sun_z = static_cast<float>(sun.z);
+
+    int sunLoc = glGetUniformLocation(realtime_shaders.getProgram(), "SUN_DIR");
+    int sunLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "SUN_DIR");
+    realtime_shaders.useProgram();
+    glUniform3f(sunLoc, sun_x, sun_y, sun_z);
+    snapshot_shaders.useProgram();
+    glUniform3f(sunLocs, sun_x, sun_y, sun_z);
 
     float vertices[] = {
          1.0f,  1.0f, 0.0f,
@@ -132,7 +153,7 @@ int main() {
 
         glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, snapshotTex, 0);
     }
-
+    
     int frame = 0;
     using Clock = std::chrono::steady_clock;
     auto fps_start = Clock::now();
