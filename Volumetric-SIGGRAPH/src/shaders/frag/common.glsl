@@ -2,6 +2,17 @@
 
 // This file is for constants and functions used in both realtime and offline shaders
 
+layout (std140) uniform CamData {
+    vec3 CAMERA_POS;
+    float pada;
+    vec3 CAMERA_DIR;
+    float padb;
+    vec3 CAMERA_UP;
+    float padc;
+    vec3 CAMERA_RIGHT;
+    float padd;
+};
+
 //Camera Parameters
 const float TAN_HALF_FOV         = 0.57735026918962576; // tan(30°), half of the fov
 

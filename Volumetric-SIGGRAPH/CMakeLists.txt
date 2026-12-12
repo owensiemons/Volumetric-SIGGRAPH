@@ -9,7 +9,7 @@ find_package(glad CONFIG REQUIRED)
 find_package(PNG REQUIRED)
 find_package(GLM CONFIG REQUIRED)
 
-add_executable(Volumetric-SIGGRAPH src/main.cpp src/shader_class.cpp 
+add_executable(Volumetric-SIGGRAPH src/main.cpp src/shader_class.cpp
 src/camera_class.cpp src/common.cpp)
 
 target_sources(Volumetric-SIGGRAPH PRIVATE src/shader_class.hpp

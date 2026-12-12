@@ -7,12 +7,8 @@ layout(location = 0) out vec4 fragColor;
 uniform vec2 iResolution;
 uniform int frame;
 
-uniform vec3 CAMERA_POS;
-uniform vec3 CAMERA_DIR;
-uniform vec3 CAMERA_UP;
-uniform vec3 CAMERA_RIGHT;
 
-#include "common.glsl" // has to be after uniforms
+#include "common.glsl"
 #include "snapshot_utils.glsl"
 
 const float MU_BAR_CLOUD = MU_S + MU_A;

@@ -55,18 +55,20 @@ int main() {
     int resLoc = glGetUniformLocation(realtime_shaders.getProgram(), "iResolution");
     int frameLoc = glGetUniformLocation(realtime_shaders.getProgram(), "frame");
 
-    int camPosLoc = glGetUniformLocation(realtime_shaders.getProgram(), "CAMERA_POS");
-    int camDirLoc = glGetUniformLocation(realtime_shaders.getProgram(), "CAMERA_DIR");
-    int camUpLoc = glGetUniformLocation(realtime_shaders.getProgram(), "CAMERA_UP");
-    int camRightLoc = glGetUniformLocation(realtime_shaders.getProgram(), "CAMERA_RIGHT");
-
     int resLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "iResolution");
     int frameLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "frame");
 
-    int camPosLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "CAMERA_POS");
-    int camDirLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "CAMERA_DIR");
-    int camUpLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "CAMERA_UP");
-    int camRightLocs = glGetUniformLocation(snapshot_shaders.getProgram(), "CAMERA_RIGHT");
+    unsigned int camera_ubo;
+    glGenBuffers(1, &camera_ubo);
+    glBindBuffer(GL_UNIFORM_BUFFER, camera_ubo);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(CameraData), NULL, GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+
+
+    glUniformBlockBinding(snapshot_shaders.getProgram(), glGetUniformBlockIndex(snapshot_shaders.getProgram(), "CamData"), 0);
+    glUniformBlockBinding(realtime_shaders.getProgram(), glGetUniformBlockIndex(realtime_shaders.getProgram(), "CamData"), 0);
+
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, camera_ubo);
 
     float vertices[] = {
          1.0f,  1.0f, 0.0f,
@@ -156,11 +158,13 @@ int main() {
             {
                 glUniform2f(resLoc, (float)fbW, (float)fbH);
                 glUniform1i(frameLoc, frame);
-                glUniform3f(camPosLoc, camera.pos[0], camera.pos[1], camera.pos[2]);
-                glUniform3f(camDirLoc, camera.forward[0], camera.forward[1], camera.forward[2]);
-                glUniform3f(camUpLoc, camera.up[0], camera.up[1], camera.up[2]);
-                glUniform3f(camRightLoc, camera.right[0], camera.right[1], camera.right[2]);
             }
+
+            glBindBuffer(GL_UNIFORM_BUFFER, camera_ubo);
+            CameraData* data = camera.getData();
+            glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(CameraData), data);
+            delete data;
+            glBindBuffer(GL_UNIFORM_BUFFER, 0);
             
 
             glBindVertexArray(VAO);
@@ -169,7 +173,7 @@ int main() {
             glfwSwapBuffers(window);
             glfwPollEvents();
             process_input(window, camera);
-            camera.cam_update(scene.theta, scene.phi);
+            camera.update(scene.theta, scene.phi);
 
             frame++;
             // FPS tracking
@@ -211,12 +215,13 @@ int main() {
                 {
                     glUniform2f(resLocs, (float)scene.snapshot_width, (float)scene.snapshot_height);
                     glUniform1i(frameLocs, frame++);
-                        
-                    glUniform3f(camPosLocs, camera.pos[0], camera.pos[1], camera.pos[2]);
-                    glUniform3f(camDirLocs, camera.forward[0], camera.forward[1], camera.forward[2]);
-                    glUniform3f(camUpLocs, camera.up[0], camera.up[1], camera.up[2]);
-                    glUniform3f(camRightLocs, camera.right[0], camera.right[1], camera.right[2]);
                 }
+
+                glBindBuffer(GL_UNIFORM_BUFFER, camera_ubo);
+                CameraData* data = camera.getData();
+                glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(CameraData), data);
+                delete data;
+                glBindBuffer(GL_UNIFORM_BUFFER, 0);
 
 
                 glBlendColor(0, 0, 0, 1.0f / (i + 1));

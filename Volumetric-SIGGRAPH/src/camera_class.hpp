@@ -49,7 +49,9 @@ public:
         roll -= rot_speed;
     }
 
-    void cam_update(float theta, float phi);
+    void update(float theta, float phi);
+
+    CameraData* getData();
 
     glm::vec3 pos;
     

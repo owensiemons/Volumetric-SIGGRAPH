@@ -35,6 +35,17 @@ struct Scene {
     float theta = -1.5;
 };
 
+struct CameraData {
+    glm::vec3 cam_pos;
+    float pada;
+    glm::vec3 cam_dir;
+    float padb;
+    glm::vec3 cam_up;
+    float padc;
+    glm::vec3 cam_right;
+    float padd;
+};
+
 void framebuffer_size_callback(GLFWwindow* window, int width, int height);
 
 void save_image(const char* filename, int width, int height, std::vector<unsigned short>& pixels);
